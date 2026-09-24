@@ -13,9 +13,17 @@ const configSchema = z.object({
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
     .default("info"),
   DATABASE_URL: z.string().url().optional(),
-  SUPABASE_URL: z.string().url().optional(),
+  SUPABASE_URL: z
+    .string()
+    .url()
+    .transform((value) => value.replace(/\/+$/, ""))
+    .optional(),
   SUPABASE_SERVICE_ROLE_KEY: z.string().min(20).optional(),
-  SUPABASE_BUCKET: z.string().min(1).optional(),
+  SUPABASE_BUCKET: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
+    .optional(),
   NODE_ENV: z
     .enum(["development", "test", "production"])
     .default("development"),

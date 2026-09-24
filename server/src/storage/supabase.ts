@@ -3,7 +3,10 @@ import type { ScreenshotStorage } from "./adapter.js";
 
 function objectUrl(baseUrl: string, bucket: string, path: string) {
   const encoded = path.split("/").map(encodeURIComponent).join("/");
-  return `${baseUrl}/storage/v1/object/${encodeURIComponent(bucket)}/${encoded}`;
+  return new URL(
+    `/storage/v1/object/${encodeURIComponent(bucket)}/${encoded}`,
+    baseUrl,
+  ).toString();
 }
 
 export function createSupabaseScreenshotStorage(options: {

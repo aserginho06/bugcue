@@ -378,6 +378,32 @@ describe("BugCue server", () => {
     });
     expect(allowed.statusCode).toBe(200);
     expect(allowed.json().url).toBe(`${widgetOrigin}/allowed/path`);
+    for (const path of ["/", "/login", "/products/123"]) {
+      const sameOrigin = await server.app.inject({
+        method: "POST",
+        url: "/api/public/reports",
+        headers: { origin: widgetOrigin },
+        payload: {
+          ...publicReport(project.publicKey),
+          page: `${widgetOrigin}${path}`,
+        },
+      });
+      expect(sameOrigin.statusCode).toBe(201);
+      expect(sameOrigin.json().report.projectId).toBe(project.id);
+    }
+    const persisted = await server.app.inject({
+      method: "GET",
+      url: "/api/reports",
+      headers: { cookie },
+    });
+    expect(persisted.json().reports).toHaveLength(3);
+    expect(
+      persisted
+        .json()
+        .reports.every(
+          (report: { projectId: string }) => report.projectId === project.id,
+        ),
+    ).toBe(true);
     const missing = await server.app.inject({
       method: "POST",
       url: "/api/public/reports",
