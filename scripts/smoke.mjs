@@ -1,0 +1,263 @@
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import process from "node:process";
+import { chromium } from "playwright";
+
+const host = "127.0.0.1";
+const appPort = 4178;
+const apiPort = 3001;
+const externalPort = 4179;
+const foreignPort = 4180;
+const appUrl = `http://${host}:${appPort}`;
+const apiUrl = `http://${host}:${apiPort}`;
+const externalUrl = `http://${host}:${externalPort}`;
+const foreignUrl = `http://${host}:${foreignPort}`;
+
+async function startStaticDemo(port) {
+  const html = await readFile("public/external-demo.html");
+  const server = createServer((_request, response) => {
+    response.writeHead(200, {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+    });
+    response.end(html);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, resolve);
+  });
+  return server;
+}
+
+async function stopStaticServer(server) {
+  if (!server?.listening) return;
+  await new Promise((resolve, reject) =>
+    server.close((error) => (error ? reject(error) : resolve())),
+  );
+}
+
+async function waitForUrl(url, child, output, label) {
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    if (child.exitCode !== null) {
+      throw new Error(`${label} exited before readiness: ${output()}`);
+    }
+    try {
+      await fetch(url);
+      return;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+  throw new Error(`${label} did not become ready: ${output()}`);
+}
+
+async function stopProcess(child) {
+  if (!child?.pid || child.exitCode !== null) return;
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
+      stdio: "ignore",
+    });
+  } else {
+    process.kill(-child.pid, "SIGTERM");
+  }
+  await Promise.race([
+    once(child, "exit"),
+    new Promise((resolve) => setTimeout(resolve, 5000)),
+  ]);
+  if (child.exitCode === null) child.kill("SIGKILL");
+}
+
+function trackedProcess(command, args, options = {}) {
+  const child = spawn(command, args, {
+    stdio: "pipe",
+    detached: process.platform !== "win32",
+    ...options,
+  });
+  let output = "";
+  child.stdout.on("data", (chunk) => (output += chunk));
+  child.stderr.on("data", (chunk) => (output += chunk));
+  return { child, output: () => output };
+}
+
+const smokeDirectory = await mkdtemp(join(tmpdir(), "bugcue-smoke-"));
+const startApi = () =>
+  trackedProcess(
+    process.execPath,
+    ["node_modules/tsx/dist/cli.mjs", "server/src/index.ts"],
+    {
+      env: {
+        ...process.env,
+        API_PORT: String(apiPort),
+        APP_ORIGIN: appUrl,
+        DATABASE_PATH: join(smokeDirectory, "smoke.sqlite"),
+        UPLOAD_DIR: join(smokeDirectory, "uploads"),
+        NODE_ENV: "test",
+      },
+    },
+  );
+const startFrontend = () =>
+  trackedProcess(process.execPath, [
+    "node_modules/vite/bin/vite.js",
+    "preview",
+    "--host",
+    host,
+    "--port",
+    String(appPort),
+    "--strictPort",
+  ]);
+
+let api = startApi();
+let frontend = startFrontend();
+
+let browser;
+let externalServer;
+let foreignServer;
+
+try {
+  await Promise.all([
+    waitForUrl(`${apiUrl}/api/auth/me`, api.child, api.output, "API"),
+    waitForUrl(appUrl, frontend.child, frontend.output, "Vite preview"),
+  ]);
+  [externalServer, foreignServer] = await Promise.all([
+    startStaticDemo(externalPort),
+    startStaticDemo(foreignPort),
+  ]);
+  browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 1000 },
+  });
+  await page.route("https://fonts.googleapis.com/**", (route) =>
+    route.fulfill({ status: 200, contentType: "text/css", body: "" }),
+  );
+  await page.route("https://fonts.gstatic.com/**", (route) =>
+    route.fulfill({ status: 200, body: "" }),
+  );
+  await page.goto(`${appUrl}/app`);
+  await page.waitForURL(`${appUrl}/login`);
+  await page.goto(`${appUrl}/register`);
+  await page.getByLabel("Full name").fill("Smoke Owner");
+  await page.getByLabel("Email").fill("smoke@example.com");
+  await page.getByLabel("Password").fill("password123");
+  await page.getByRole("button", { name: "Create account" }).click();
+  await page.waitForURL(`${appUrl}/app`);
+  await page.getByText("WORKSPACE OVERVIEW").waitFor();
+  const errors = [];
+  const onConsole = (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  };
+  const onPageError = (error) => errors.push(error.message);
+  page.on("console", onConsole);
+  page.on("pageerror", onPageError);
+
+  await page.goto(`${appUrl}/app/projects`);
+  await page.getByRole("button", { name: "New project" }).click();
+  await page.getByLabel("Project name").fill("External Smoke Project");
+  await page.getByLabel("Allowed URL").fill(externalUrl);
+  await page.getByRole("button", { name: "Save project" }).click();
+  const projectCard = page
+    .locator(".project-card")
+    .filter({ hasText: "External Smoke Project" });
+  await projectCard.waitFor();
+  const publicKey = (await projectCard.locator("code").textContent())?.trim();
+  if (!publicKey)
+    throw new Error("Created project did not expose its public key");
+
+  const foreignPage = await browser.newPage();
+  await foreignPage.goto(
+    `${foreignUrl}/external-demo.html?project=${publicKey}`,
+    { waitUntil: "networkidle" },
+  );
+  await foreignPage.locator("bugcue-widget").waitFor({ state: "attached" });
+  await foreignPage.getByRole("alert").waitFor();
+  await foreignPage.close();
+
+  await page.goto(`${externalUrl}/external-demo.html?project=${publicKey}`, {
+    waitUntil: "networkidle",
+  });
+  const widget = page.locator("bugcue-widget");
+  await widget.waitFor({ state: "attached" });
+  if (!(await widget.evaluate((element) => Boolean(element.shadowRoot)))) {
+    throw new Error("External widget did not mount in Shadow DOM");
+  }
+  await page.getByRole("button", { name: "Report a problem" }).click();
+  await page.getByLabel("Short title").fill("Backend smoke report");
+  await page
+    .getByLabel("What happened?")
+    .fill("The external widget reached the real API.");
+  await page.getByRole("button", { name: "Capture visible page" }).click();
+  await page.locator(".preview").waitFor();
+  await page.getByRole("button", { name: "Send report" }).click();
+  await page.getByText("Report sent. Thank you!").waitFor();
+
+  await page.goto(`${appUrl}/app/reports`);
+  await page.getByText("Backend smoke report").waitFor();
+  await Promise.all([
+    page.waitForURL(/\/app\/reports\/rep_/),
+    page.getByText("Backend smoke report").click(),
+  ]);
+  await page.getByRole("img", { name: "Page captured with report" }).waitFor();
+  await page.getByLabel("Add internal comment").fill("Persisted smoke comment");
+  await page.getByRole("button", { name: "Add comment" }).click();
+  await page.getByText("Persisted smoke comment").waitFor();
+  const management = page.locator(".detail-side");
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.request().method() === "PATCH" && response.ok(),
+    ),
+    management.getByLabel("Status").selectOption("Investigating"),
+  ]);
+  await Promise.all([
+    page.waitForResponse(
+      (response) => response.request().method() === "PATCH" && response.ok(),
+    ),
+    management.getByLabel("Priority").selectOption("Critical"),
+  ]);
+
+  await Promise.all([stopProcess(frontend.child), stopProcess(api.child)]);
+  api = startApi();
+  frontend = startFrontend();
+  await Promise.all([
+    waitForUrl(`${apiUrl}/api/auth/me`, api.child, api.output, "restarted API"),
+    waitForUrl(
+      appUrl,
+      frontend.child,
+      frontend.output,
+      "restarted Vite preview",
+    ),
+  ]);
+  await page.reload({ waitUntil: "networkidle" });
+  await page.getByText("Persisted smoke comment").waitFor();
+  await page.getByRole("img", { name: "Page captured with report" }).waitFor();
+  if (
+    (await management.getByLabel("Status").inputValue()) !== "Investigating"
+  ) {
+    throw new Error("Report status did not persist through the API");
+  }
+  if ((await management.getByLabel("Priority").inputValue()) !== "Critical") {
+    throw new Error("Report priority did not persist through the API");
+  }
+
+  if (errors.length)
+    throw new Error(`Browser console errors: ${errors.join(" | ")}`);
+  page.off("console", onConsole);
+  page.off("pageerror", onPageError);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.waitForURL(`${appUrl}/login`);
+  await page.goto(`${appUrl}/app/reports`);
+  await page.waitForURL(`${appUrl}/login`);
+  console.log(
+    "Smoke test passed: auth, project, external widget, persisted screenshot/report/comment/status/priority after API and frontend restart, logout and protected access.",
+  );
+} finally {
+  await browser?.close();
+  await Promise.all([
+    stopStaticServer(externalServer),
+    stopStaticServer(foreignServer),
+  ]);
+  await Promise.all([stopProcess(frontend.child), stopProcess(api.child)]);
+  await rm(smokeDirectory, { recursive: true, force: true });
+}

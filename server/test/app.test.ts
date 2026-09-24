@@ -1,0 +1,511 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { buildServer } from "../src/app.js";
+import { createDatabase, type DatabaseContext } from "../src/db/client.js";
+import { runMigrations } from "../src/db/migrations.js";
+import { sessions } from "../src/db/schema.js";
+
+const appOrigin = "http://dashboard.test";
+const widgetOrigin = "https://client.example";
+
+describe("BugCue server", () => {
+  let temporaryDirectory: string;
+  let database: DatabaseContext;
+  let server: Awaited<ReturnType<typeof buildServer>>;
+
+  beforeEach(async () => {
+    temporaryDirectory = mkdtempSync(join(tmpdir(), "bugcue-server-"));
+    database = createDatabase(":memory:");
+    runMigrations(database);
+    server = await buildServer({
+      database,
+      config: {
+        port: 3001,
+        databasePath: ":memory:",
+        uploadDir: join(temporaryDirectory, "uploads"),
+        appOrigin,
+        sessionTtlMs: 60 * 60 * 1000,
+        production: false,
+        bcryptRounds: 4,
+      },
+    });
+  });
+
+  afterEach(async () => {
+    await server.app.close();
+    database.close();
+    rmSync(temporaryDirectory, { recursive: true, force: true });
+  });
+
+  async function register(
+    email = "owner@example.com",
+    password = "password123",
+  ) {
+    return server.app.inject({
+      method: "POST",
+      url: "/api/auth/register",
+      payload: { name: "Owner", email, password },
+    });
+  }
+
+  async function login(email = "owner@example.com", password = "password123") {
+    const response = await server.app.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      payload: { email, password },
+    });
+    return {
+      response,
+      cookie: String(response.headers["set-cookie"] ?? "").split(";", 1)[0],
+    };
+  }
+
+  async function authenticated(email = "owner@example.com") {
+    await register(email);
+    return (await login(email)).cookie;
+  }
+
+  async function createProject(
+    cookie: string,
+    overrides: Record<string, unknown> = {},
+  ) {
+    const response = await server.app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { cookie, origin: appOrigin },
+      payload: {
+        name: "Client site",
+        url: `${widgetOrigin}/allowed/path`,
+        language: "en",
+        position: "bottom-right",
+        color: "#7c5cff",
+        collectConsole: true,
+        collectNetwork: true,
+        active: true,
+        ...overrides,
+      },
+    });
+    expect(response.statusCode).toBe(201);
+    return response.json().project as {
+      id: string;
+      publicKey: string;
+      url: string;
+    };
+  }
+
+  function publicReport(projectKey: string, screenshot?: string) {
+    return {
+      projectKey,
+      title: "Checkout failed",
+      description: "The checkout button did not respond.",
+      priority: "High",
+      screenshot,
+      page: `${widgetOrigin}/checkout?secret=value`,
+      browser: "Chrome",
+      os: "Windows",
+      resolution: "1440 x 900",
+      consoleErrors: ["user@example.com password=hunter2"],
+      failedRequests: ["GET https://client.example/api?token=secret — 500"],
+    };
+  }
+
+  it("registers, normalizes email, logs in, reports the session and logs out", async () => {
+    const registration = await register(" Owner@Example.COM ");
+    expect(registration.statusCode).toBe(201);
+    expect(registration.json().user.email).toBe("owner@example.com");
+    expect(registration.body).not.toContain("passwordHash");
+    const { response, cookie } = await login();
+    expect(response.statusCode).toBe(200);
+    expect(cookie).toContain("bugcue_session=");
+    expect(response.headers["set-cookie"]).toContain("HttpOnly");
+    expect(response.headers["set-cookie"]).toContain("SameSite=Lax");
+    const stored = await database.db.select().from(sessions);
+    expect(stored[0].tokenHash).not.toBe(cookie.split("=")[1]);
+    const me = await server.app.inject({
+      method: "GET",
+      url: "/api/auth/me",
+      headers: { cookie },
+    });
+    expect(me.statusCode).toBe(200);
+    const logout = await server.app.inject({
+      method: "POST",
+      url: "/api/auth/logout",
+      headers: { cookie, origin: appOrigin },
+    });
+    expect(logout.statusCode).toBe(204);
+    const afterLogout = await server.app.inject({
+      method: "GET",
+      url: "/api/auth/me",
+      headers: { cookie },
+    });
+    expect(afterLogout.statusCode).toBe(401);
+  });
+
+  it("rejects expired sessions", async () => {
+    const cookie = await authenticated();
+    await database.db.update(sessions).set({ expiresAt: new Date(0) });
+    const response = await server.app.inject({
+      method: "GET",
+      url: "/api/auth/me",
+      headers: { cookie },
+    });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it("rejects duplicate email and invalid passwords", async () => {
+    expect((await register()).statusCode).toBe(201);
+    expect((await register("OWNER@example.com")).statusCode).toBe(409);
+    expect((await register("new@example.com", "short")).statusCode).toBe(400);
+    expect(
+      (await login("missing@example.com", "password123")).response.json(),
+    ).toEqual({
+      error: "Invalid email or password.",
+    });
+    expect(
+      (await login("owner@example.com", "wrongpass")).response.json(),
+    ).toEqual({
+      error: "Invalid email or password.",
+    });
+  });
+
+  it("rate limits authentication attempts", async () => {
+    const statuses = [];
+    for (let index = 0; index < 6; index += 1) {
+      statuses.push(
+        (await login("missing@example.com", "password123")).response.statusCode,
+      );
+    }
+    expect(statuses.at(-1)).toBe(429);
+  });
+
+  it("rejects authenticated routes without a session", async () => {
+    const response = await server.app.inject({
+      method: "GET",
+      url: "/api/projects",
+    });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it("rejects missing or different origins on authenticated mutations", async () => {
+    const cookie = await authenticated();
+    const project = await createProject(cookie);
+    for (const origin of [undefined, "https://attacker.test"]) {
+      const headers = origin ? { cookie, origin } : { cookie };
+      const created = await server.app.inject({
+        method: "POST",
+        url: "/api/projects",
+        headers,
+        payload: {
+          name: "Blocked project",
+          url: widgetOrigin,
+          language: "en",
+          position: "bottom-right",
+          color: "#7c5cff",
+          collectConsole: true,
+          collectNetwork: true,
+          active: true,
+        },
+      });
+      expect(created.statusCode).toBe(403);
+      const updated = await server.app.inject({
+        method: "PATCH",
+        url: `/api/projects/${project.id}`,
+        headers,
+        payload: { name: "Blocked update" },
+      });
+      expect(updated.statusCode).toBe(403);
+      const removed = await server.app.inject({
+        method: "DELETE",
+        url: `/api/projects/${project.id}`,
+        headers,
+      });
+      expect(removed.statusCode).toBe(403);
+      const logout = await server.app.inject({
+        method: "POST",
+        url: "/api/auth/logout",
+        headers,
+      });
+      expect(logout.statusCode).toBe(403);
+    }
+  });
+
+  it("supports project CRUD", async () => {
+    const cookie = await authenticated();
+    const project = await createProject(cookie);
+    expect(project.url).toBe(`${widgetOrigin}/allowed/path`);
+    const list = await server.app.inject({
+      method: "GET",
+      url: "/api/projects",
+      headers: { cookie },
+    });
+    expect(list.json().projects).toHaveLength(1);
+    const updated = await server.app.inject({
+      method: "PATCH",
+      url: `/api/projects/${project.id}`,
+      headers: { cookie, origin: appOrigin },
+      payload: { name: "Updated site", active: false },
+    });
+    expect(updated.json().project).toMatchObject({
+      name: "Updated site",
+      active: false,
+    });
+    const removed = await server.app.inject({
+      method: "DELETE",
+      url: `/api/projects/${project.id}`,
+      headers: { cookie, origin: appOrigin },
+    });
+    expect(removed.statusCode).toBe(204);
+    const missing = await server.app.inject({
+      method: "GET",
+      url: `/api/projects/${project.id}`,
+      headers: { cookie },
+    });
+    expect(missing.statusCode).toBe(404);
+  });
+
+  it("prevents user A from accessing user B projects and reports", async () => {
+    const cookieA = await authenticated("a@example.com");
+    const project = await createProject(cookieA);
+    const createdReport = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: publicReport(project.publicKey),
+    });
+    const reportId = createdReport.json().report.id;
+    const cookieB = await authenticated("b@example.com");
+    expect(
+      (
+        await server.app.inject({
+          method: "GET",
+          url: `/api/projects/${project.id}`,
+          headers: { cookie: cookieB },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await server.app.inject({
+          method: "DELETE",
+          url: `/api/projects/${project.id}`,
+          headers: { cookie: cookieB, origin: appOrigin },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await server.app.inject({
+          method: "GET",
+          url: `/api/reports/${reportId}`,
+          headers: { cookie: cookieB },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await server.app.inject({
+          method: "PATCH",
+          url: `/api/reports/${reportId}`,
+          headers: { cookie: cookieB, origin: appOrigin },
+          payload: { status: "Closed" },
+        })
+      ).statusCode,
+    ).toBe(404);
+    expect(
+      (
+        await server.app.inject({
+          method: "DELETE",
+          url: `/api/reports/${reportId}`,
+          headers: { cookie: cookieB, origin: appOrigin },
+        })
+      ).statusCode,
+    ).toBe(404);
+  });
+
+  it("rejects paused projects and unknown public keys", async () => {
+    const cookie = await authenticated();
+    const project = await createProject(cookie, { active: false });
+    const paused = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: publicReport(project.publicKey),
+    });
+    expect(paused.statusCode).toBe(403);
+    const pausedConfiguration = await server.app.inject({
+      method: "GET",
+      url: `/api/public/projects/${project.publicKey}`,
+      headers: { origin: widgetOrigin },
+    });
+    expect(pausedConfiguration.statusCode).toBe(403);
+    const missing = await server.app.inject({
+      method: "GET",
+      url: "/api/public/projects/pk_test_missing",
+      headers: { origin: widgetOrigin },
+    });
+    expect(missing.statusCode).toBe(404);
+  });
+
+  it("enforces allowed, missing and forged origins", async () => {
+    const cookie = await authenticated();
+    const project = await createProject(cookie);
+    const allowed = await server.app.inject({
+      method: "GET",
+      url: `/api/public/projects/${project.publicKey}`,
+      headers: { origin: widgetOrigin },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.json().url).toBe(`${widgetOrigin}/allowed/path`);
+    const missing = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      payload: publicReport(project.publicKey),
+    });
+    expect(missing.statusCode).toBe(403);
+    const forged = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: "https://client.example.attacker.test" },
+      payload: {
+        ...publicReport(project.publicKey),
+        page: "https://client.example.attacker.test/page",
+      },
+    });
+    expect(forged.statusCode).toBe(403);
+    const mismatchedPage = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: {
+        ...publicReport(project.publicKey),
+        page: "https://attacker.test/page",
+      },
+    });
+    expect(mismatchedPage.statusCode).toBe(403);
+  });
+
+  it("creates a public report and sanitizes telemetry", async () => {
+    const cookie = await authenticated();
+    const project = await createProject(cookie);
+    const response = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: publicReport(project.publicKey),
+    });
+    expect(response.statusCode).toBe(201);
+    expect(response.json().report.consoleErrors[0]).not.toContain("hunter2");
+    expect(response.json().report.failedRequests[0]).not.toContain("secret");
+    const reportId = response.json().report.id;
+    const reportsResponse = await server.app.inject({
+      method: "GET",
+      url: "/api/reports",
+      headers: { cookie },
+    });
+    expect(reportsResponse.json().reports).toHaveLength(1);
+    const detail = await server.app.inject({
+      method: "GET",
+      url: `/api/reports/${reportId}`,
+      headers: { cookie },
+    });
+    expect(detail.statusCode).toBe(200);
+    const updated = await server.app.inject({
+      method: "PATCH",
+      url: `/api/reports/${reportId}`,
+      headers: { cookie, origin: appOrigin },
+      payload: { status: "Investigating", priority: "Critical" },
+    });
+    expect(updated.json().report).toMatchObject({
+      status: "Investigating",
+      priority: "Critical",
+    });
+    const removed = await server.app.inject({
+      method: "DELETE",
+      url: `/api/reports/${reportId}`,
+      headers: { cookie, origin: appOrigin },
+    });
+    expect(removed.statusCode).toBe(204);
+  });
+
+  it("accepts valid screenshots and rejects invalid or oversized images", async () => {
+    const cookie = await authenticated();
+    const project = await createProject(cookie);
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]).toString(
+      "base64",
+    );
+    const valid = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: publicReport(project.publicKey, `data:image/png;base64,${png}`),
+    });
+    expect(valid.statusCode).toBe(201);
+    expect(valid.json().report.screenshotId).toMatch(/^shot_/);
+    const screenshot = await server.app.inject({
+      method: "GET",
+      url: `/api/reports/${valid.json().report.id}/screenshot`,
+      headers: { cookie },
+    });
+    expect(screenshot.statusCode).toBe(200);
+    expect(screenshot.headers["content-type"]).toBe("image/png");
+    const foreignCookie = await authenticated("screenshot-other@example.com");
+    const foreignScreenshot = await server.app.inject({
+      method: "GET",
+      url: `/api/reports/${valid.json().report.id}/screenshot`,
+      headers: { cookie: foreignCookie },
+    });
+    expect(foreignScreenshot.statusCode).toBe(404);
+    const invalid = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: publicReport(
+        project.publicKey,
+        "data:image/gif;base64,R0lGODlh",
+      ),
+    });
+    expect(invalid.statusCode).toBe(400);
+    const oversizedBytes = Buffer.alloc(800 * 1024 + 1, 1);
+    oversizedBytes[0] = 0xff;
+    oversizedBytes[1] = 0xd8;
+    const oversized = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: publicReport(
+        project.publicKey,
+        `data:image/jpeg;base64,${oversizedBytes.toString("base64")}`,
+      ),
+    });
+    expect(oversized.statusCode).toBe(400);
+  });
+
+  it("binds comments to the report owner", async () => {
+    const cookieA = await authenticated("a@example.com");
+    const project = await createProject(cookieA);
+    const publicResponse = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: publicReport(project.publicKey),
+    });
+    const reportId = publicResponse.json().report.id;
+    const own = await server.app.inject({
+      method: "POST",
+      url: `/api/reports/${reportId}/comments`,
+      headers: { cookie: cookieA, origin: appOrigin },
+      payload: { text: "Investigating now." },
+    });
+    expect(own.statusCode).toBe(201);
+    const cookieB = await authenticated("b@example.com");
+    const foreign = await server.app.inject({
+      method: "POST",
+      url: `/api/reports/${reportId}/comments`,
+      headers: { cookie: cookieB, origin: appOrigin },
+      payload: { text: "I should not write here." },
+    });
+    expect(foreign.statusCode).toBe(404);
+  });
+});

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>BugCue external widget demo</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        color: #1e1d1a;
+        background: #eeeae3;
+        font:
+          16px/1.5 system-ui,
+          sans-serif;
+      }
+      main {
+        max-width: 760px;
+        margin: auto;
+        padding: 12vh 24px;
+      }
+      h1 {
+        max-width: 600px;
+        font-size: clamp(42px, 8vw, 76px);
+        line-height: 1;
+        letter-spacing: -0.05em;
+      }
+      p {
+        max-width: 540px;
+        color: #625d55;
+      }
+      input {
+        padding: 12px;
+        border: 4px solid red;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <small>PLAIN HTML · NO REACT</small>
+      <h1>External widget installation test.</h1>
+      <p>This page loads only the standalone BugCue script.</p>
+      <input
+        type="password"
+        value="must-never-be-captured"
+        aria-label="Private password"
+      />
+      <p data-bugcue-private>Private client reference: SECRET-123</p>
+    </main>
+    <script>
+      const project = new URLSearchParams(location.search).get("project");
+      const widget = document.createElement("script");
+      widget.src = "http://127.0.0.1:4178/widget.js";
+      widget.dataset.project = project ?? "";
+      widget.dataset.apiBase = "http://127.0.0.1:3001";
+      document.body.append(widget);
+    </script>
+  </body>
+</html>

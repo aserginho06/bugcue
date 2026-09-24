@@ -1,0 +1,61 @@
+{
+  "name": "bugcue",
+  "private": true,
+  "version": "0.1.1",
+  "type": "module",
+  "engines": {
+    "node": ">=24.16 <25"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build && vite build --config vite.widget.config.ts",
+    "preview": "vite preview",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "pretest:smoke": "node scripts/install-browser.mjs",
+    "test:smoke": "node scripts/smoke.mjs",
+    "server:dev": "tsx watch server/src/index.ts",
+    "server:build": "tsc -p tsconfig.server.json",
+    "db:migrate": "tsx server/src/db/migrate.ts",
+    "test:server": "vitest run server/test",
+    "validate": "npm run format:check && npm run lint && npm run test && npm run test:server && npm run server:build && npm run build && npm run test:smoke"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.1.2",
+    "@fastify/rate-limit": "^11.2.0",
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^13.0.3",
+    "dotenv": "^18.0.3",
+    "drizzle-orm": "^0.45.3",
+    "fastify": "^5.12.5",
+    "html2canvas": "^1.4.1",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^7.1.1",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^5.0.4",
+    "eslint": "^9.39.1",
+    "eslint-plugin-react-hooks": "^7.0.1",
+    "eslint-plugin-react-refresh": "^0.4.24",
+    "fake-indexeddb": "^6.2.4",
+    "globals": "^16.5.0",
+    "happy-dom": "^20.0.11",
+    "playwright": "1.55.1",
+    "prettier": "^3.6.2",
+    "tsx": "^4.23.15",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.48.1",
+    "vite": "^6.0.5",
+    "vitest": "^5.0.1"
+  }
+}
