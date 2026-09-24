@@ -1,11 +1,12 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildServer } from "../src/app.js";
 import { createDatabase, type DatabaseContext } from "../src/db/client.js";
 import { runMigrations } from "../src/db/migrations.js";
-import { sessions } from "../src/db/schema.js";
+import { comments, reports, screenshots, sessions } from "../src/db/schema.js";
+import { createId } from "../src/security.js";
 
 const appOrigin = "http://dashboard.test";
 const widgetOrigin = "https://client.example";
@@ -23,11 +24,14 @@ describe("BugCue server", () => {
       database,
       config: {
         port: 3001,
+        host: "127.0.0.1",
         databasePath: ":memory:",
         uploadDir: join(temporaryDirectory, "uploads"),
         appOrigin,
         sessionTtlMs: 60 * 60 * 1000,
         production: false,
+        environment: "test",
+        logLevel: "silent",
         bcryptRounds: 4,
       },
     });
@@ -450,6 +454,7 @@ describe("BugCue server", () => {
     });
     expect(screenshot.statusCode).toBe(200);
     expect(screenshot.headers["content-type"]).toBe("image/png");
+    expect(screenshot.headers["x-content-type-options"]).toBe("nosniff");
     const foreignCookie = await authenticated("screenshot-other@example.com");
     const foreignScreenshot = await server.app.inject({
       method: "GET",
@@ -479,7 +484,7 @@ describe("BugCue server", () => {
         `data:image/jpeg;base64,${oversizedBytes.toString("base64")}`,
       ),
     });
-    expect(oversized.statusCode).toBe(400);
+    expect(oversized.statusCode).toBe(413);
   });
 
   it("binds comments to the report owner", async () => {
@@ -507,5 +512,194 @@ describe("BugCue server", () => {
       payload: { text: "I should not write here." },
     });
     expect(foreign.statusCode).toBe(404);
+  });
+
+  it("exposes a minimal health response and security headers", async () => {
+    const response = await server.app.inject({ method: "GET", url: "/health" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ status: "ok" });
+    expect(response.headers["x-content-type-options"]).toBe("nosniff");
+    expect(response.body).not.toContain("database");
+  });
+
+  it("enforces free project, report and comment limits", async () => {
+    const cookie = await authenticated();
+    const first = await createProject(cookie);
+    await createProject(cookie, { name: "Second" });
+    await createProject(cookie, { name: "Third" });
+    const fourth = await server.app.inject({
+      method: "POST",
+      url: "/api/projects",
+      headers: { cookie, origin: appOrigin },
+      payload: {
+        name: "Fourth",
+        url: widgetOrigin,
+        language: "en",
+        position: "bottom-right",
+        color: "#7c5cff",
+        collectConsole: true,
+        collectNetwork: true,
+        active: true,
+      },
+    });
+    expect(fourth.statusCode).toBe(409);
+
+    const now = new Date();
+    await database.db.insert(reports).values(
+      Array.from({ length: 100 }, (_, index) => ({
+        id: `rep_limit_${index}`,
+        projectId: first.id,
+        title: "Limit",
+        description: "Limit report",
+        page: widgetOrigin,
+        browser: "Test",
+        os: "Test",
+        resolution: "1 x 1",
+        createdAt: now,
+        priority: "Medium" as const,
+        status: "New" as const,
+        consoleErrors: [],
+        failedRequests: [],
+      })),
+    );
+    const extraReport = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: publicReport(first.publicKey),
+    });
+    expect(extraReport.statusCode).toBe(409);
+
+    await database.db.insert(comments).values(
+      Array.from({ length: 20 }, (_, index) => ({
+        id: `com_limit_${index}`,
+        reportId: "rep_limit_0",
+        userId: (
+          database.sqlite.prepare("SELECT id FROM users LIMIT 1").get() as {
+            id: string;
+          }
+        ).id,
+        text: "Limit comment",
+        createdAt: now,
+      })),
+    );
+    const extraComment = await server.app.inject({
+      method: "POST",
+      url: "/api/reports/rep_limit_0/comments",
+      headers: { cookie, origin: appOrigin },
+      payload: { text: "One too many" },
+    });
+    expect(extraComment.statusCode).toBe(409);
+  });
+
+  it("cascades project and report deletion without orphaning screenshot files", async () => {
+    const cookie = await authenticated();
+    const project = await createProject(cookie);
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]).toString(
+      "base64",
+    );
+    const created = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: publicReport(project.publicKey, `data:image/png;base64,${png}`),
+    });
+    const reportId = created.json().report.id;
+    await server.app.inject({
+      method: "POST",
+      url: `/api/reports/${reportId}/comments`,
+      headers: { cookie, origin: appOrigin },
+      payload: { text: "Cascade me" },
+    });
+    const second = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: publicReport(project.publicKey, `data:image/png;base64,${png}`),
+    });
+    const secondId = second.json().report.id;
+    await server.app.inject({
+      method: "POST",
+      url: `/api/reports/${secondId}/comments`,
+      headers: { cookie, origin: appOrigin },
+      payload: { text: "Delete with report" },
+    });
+    const stored = await database.db.select().from(screenshots);
+    const firstFile = stored.find((file) => file.reportId === reportId)!;
+    const secondFile = stored.find((file) => file.reportId === secondId)!;
+    const removedReport = await server.app.inject({
+      method: "DELETE",
+      url: `/api/reports/${secondId}`,
+      headers: { cookie, origin: appOrigin },
+    });
+    expect(removedReport.statusCode).toBe(204);
+    expect(existsSync(secondFile.path)).toBe(false);
+    expect(
+      (await database.db.select().from(comments)).map((item) => item.reportId),
+    ).not.toContain(secondId);
+    expect(
+      (await database.db.select().from(screenshots)).map(
+        (item) => item.reportId,
+      ),
+    ).not.toContain(secondId);
+    expect(existsSync(firstFile.path)).toBe(true);
+    const removed = await server.app.inject({
+      method: "DELETE",
+      url: `/api/projects/${project.id}`,
+      headers: { cookie, origin: appOrigin },
+    });
+    expect(removed.statusCode).toBe(204);
+    expect(existsSync(firstFile.path)).toBe(false);
+    expect(await database.db.select().from(reports)).toHaveLength(0);
+    expect(await database.db.select().from(comments)).toHaveLength(0);
+    expect(await database.db.select().from(screenshots)).toHaveLength(0);
+  });
+
+  it("rejects screenshot paths outside the upload directory", async () => {
+    const cookie = await authenticated();
+    const project = await createProject(cookie);
+    const created = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: publicReport(project.publicKey),
+    });
+    const outside = join(temporaryDirectory, "outside.png");
+    writeFileSync(outside, "private");
+    await database.db.insert(screenshots).values({
+      id: createId("shot"),
+      reportId: created.json().report.id,
+      path: outside,
+      mimeType: "image/png",
+      size: 7,
+      createdAt: new Date(),
+    });
+    const response = await server.app.inject({
+      method: "GET",
+      url: `/api/reports/${created.json().report.id}/screenshot`,
+      headers: { cookie },
+    });
+    expect(response.statusCode).toBe(404);
+    expect(response.body).not.toContain("private");
+  });
+
+  it("rate limits public report submission", async () => {
+    const cookie = await authenticated();
+    const project = await createProject(cookie);
+    const statuses = [];
+    for (let index = 0; index < 21; index += 1) {
+      statuses.push(
+        (
+          await server.app.inject({
+            method: "POST",
+            url: "/api/public/reports",
+            headers: { origin: widgetOrigin },
+            payload: publicReport(project.publicKey),
+          })
+        ).statusCode,
+      );
+    }
+    expect(statuses.slice(0, 20)).toEqual(Array(20).fill(201));
+    expect(statuses[20]).toBe(429);
   });
 });

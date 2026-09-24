@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, resolve } from "node:path";
 import { createId } from "./security.js";
 
 const maxScreenshotBytes = 800 * 1024;
@@ -52,4 +52,14 @@ export function saveScreenshot(
   const path = join(uploadDir, `${id}.${decoded.extension}`);
   writeFileSync(path, decoded.data, { flag: "wx" });
   return { id, path, mimeType: decoded.mimeType, size: decoded.data.length };
+}
+
+export function safeScreenshotPath(uploadDir: string, storedPath: string) {
+  const root = resolve(uploadDir);
+  const candidate = resolve(storedPath);
+  const child = relative(root, candidate);
+  if (!child || child.startsWith("..") || resolve(root, child) !== candidate) {
+    throw new Error("INVALID_SCREENSHOT_PATH");
+  }
+  return candidate;
 }

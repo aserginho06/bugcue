@@ -1,49 +1,50 @@
-# BugCue 0.1.1 — Technical Hardening
+# BugCue 0.1.1
 
-A local-first visual bug reporting SaaS prototype. It includes a marketing site, dashboard, project management, report workflow, and an embeddable-style demo widget.
+BugCue is a React/Vite dashboard, an isolated external widget, and a Fastify API backed by SQLite and Drizzle ORM.
 
-## Run locally
+## Local installation
 
-Use Node.js `24.16.0` (LTS Krypton), pinned in `.nvmrc` and `package.json`.
+Use Node.js `24.16.0`, copy `.env.example` to `.env`, then run:
 
 ```bash
 npm ci
+npm run db:migrate
+npm run server:dev
 npm run dev
 ```
 
-Open `http://localhost:5173`. Production validation: `npm run build && npm run preview`.
+The dashboard defaults to `http://localhost:5173` and the API to `http://127.0.0.1:3001`. `VITE_API_URL` must point to the API. Run the full gate with `npm run validate`.
 
-Run unit tests:
+## Production
 
-```bash
-npm test
-```
+Set `NODE_ENV=production`, `APP_ORIGIN`, `DATABASE_PATH`, `UPLOAD_DIR`, `API_HOST`, `API_PORT`, `SESSION_TTL_HOURS`, `LOG_LEVEL`, and the frontend `VITE_API_URL`. Production requires explicit application origin, database path, and upload directory. Terminate TLS in front of the API so the Secure session cookie is used correctly. Persist the database and uploads outside the image and never expose uploads as a static directory.
 
-Run the end-to-end smoke check with Playwright Chromium:
+Build and start the API:
 
 ```bash
-npm run test:smoke
+npm ci
+npm run server:build
+npm run db:migrate
+npm run server:start
 ```
 
-The smoke runner starts and stops Vite and serves a plain external page on a second origin. It verifies installation with a project public key, allowed-origin enforcement, IndexedDB screenshot storage, report persistence, Portuguese UI, mobile layout, and browser console.
+The minimal container image can be built with `docker build -t bugcue-api .`. Its `/health` endpoint returns only `{"status":"ok"}`.
 
-Run the complete gate with:
+## Backup and restore
+
+Stop writes while restoring. Backups validate SQLite integrity and SHA-256 hashes for the database and uploads. The restore target must be empty.
 
 ```bash
-npm run validate
+npm run backup -- ./backups/2026-09-24
+npm run restore -- ./backups/2026-09-24
 ```
 
-## Architecture
+## Security and limits
 
-React + TypeScript + Vite + React Router. Structured project, report, and setting data goes through repositories in `src/repositories`. Screenshots are stored separately in IndexedDB so Base64 payloads never consume the small localStorage quota. The key-value storage adapter is injectable for tests and can later be replaced by an API without changing pages.
+Authenticated mutations require the exact `APP_ORIGIN`; widget reports require the registered project origin. Sessions use hashed random tokens in HttpOnly cookies. Screenshots are owner-only, path-confined, capped at 800 KB, and served with `nosniff`. The provisional free plan allows 3 projects per user, 100 reports per project, and 20 comments per report. Login, registration, and public report submission are rate-limited.
 
-The demo widget resolves its project by `pk_test_*` public key and enforces project active state, allowed origin, language, position, color, and telemetry flags. It captures the visible page with `html2canvas`, supports numbered screenshot markers, explicitly excludes password fields and `[data-bugcue-private]`, and still submits when capture fails or is disabled.
+## Current limitations
 
-Console collection records only error text. Failed network collection records method, origin/path, and status; query strings and request bodies are discarded. The widget never reads cookies, tokens, request bodies, or keystrokes.
-
-## Prototype limitations
-
-- Local browser storage only; no authentication or multi-user sync.
-- The project registry and public API are development-only memory state; restarting Vite clears them until the dashboard syncs again.
-- Telemetry covers `console.error` and requests made through `fetch`; XHR and browser-internal requests are not intercepted yet.
-- Payments are intentionally not implemented.
+- SQLite and uploads require persistent local storage and single-writer operational care.
+- No payments, email, password recovery, teams, analytics, AI, or managed deployment.
+- XHR telemetry remains outside scope.

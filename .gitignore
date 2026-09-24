@@ -23,3 +23,4 @@ server-dist
 *.tmp
 *.temp
 tmp
+backups

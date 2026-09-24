@@ -1,9 +1,10 @@
 import cookie from "@fastify/cookie";
+import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
 import bcrypt from "bcryptjs";
-import { and, desc, eq, gt } from "drizzle-orm";
+import { and, count, desc, eq, gt } from "drizzle-orm";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
-import { unlinkSync } from "node:fs";
+import { existsSync, unlinkSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { ZodError, z } from "zod";
 import type { ServerConfig } from "./config.js";
@@ -27,13 +28,18 @@ import {
   sanitizeTelemetry,
   strictOrigin,
 } from "./security.js";
-import { decodeScreenshot, saveScreenshot } from "./screenshot.js";
+import {
+  decodeScreenshot,
+  safeScreenshotPath,
+  saveScreenshot,
+} from "./screenshot.js";
 
 const sessionCookie = "bugcue_session";
 const priorities = ["Low", "Medium", "High", "Critical"] as const;
 const statuses = ["New", "Investigating", "Fixed", "Closed"] as const;
 const languages = ["en", "pt"] as const;
 const positions = ["bottom-right", "bottom-left"] as const;
+const limits = { projects: 3, reports: 100, comments: 20 } as const;
 
 const credentialsSchema = z.object({
   email: z.string().trim().email().max(254),
@@ -108,6 +114,7 @@ function setSessionCookie(
     httpOnly: true,
     sameSite: "lax",
     secure: config.production,
+    priority: "high",
     maxAge: Math.floor(config.sessionTtlMs / 1000),
   });
 }
@@ -174,6 +181,13 @@ function projectOrigin(url: string) {
   return new URL(url).origin;
 }
 
+function removeScreenshotFiles(uploadDir: string, paths: string[]) {
+  const safePaths = paths.map((path) => safeScreenshotPath(uploadDir, path));
+  for (const path of safePaths) {
+    if (existsSync(path)) unlinkSync(path);
+  }
+}
+
 export async function buildServer(
   options: {
     config?: ServerConfig;
@@ -183,13 +197,37 @@ export async function buildServer(
   const config = options.config ?? loadConfig();
   const database = options.database ?? createDatabase(config.databasePath);
   if (!options.database) runMigrations(database);
-  const app = Fastify({ logger: false, bodyLimit: 1_500_000 });
+  const app = Fastify({
+    logger:
+      config.environment === "test"
+        ? false
+        : {
+            level: config.logLevel,
+            redact: {
+              paths: [
+                "req.headers.cookie",
+                "req.headers.authorization",
+                "req.body.password",
+                "req.body.screenshot",
+                "req.body.consoleErrors",
+                "req.body.failedRequests",
+                "res.headers.set-cookie",
+              ],
+              censor: "[REDACTED]",
+            },
+          },
+    bodyLimit: 1_500_000,
+  });
   const dummyPasswordHash = await bcrypt.hash(
     "invalid-password",
     config.bcryptRounds,
   );
 
   await app.register(cookie);
+  await app.register(helmet, {
+    contentSecurityPolicy: false,
+    crossOriginResourcePolicy: { policy: "same-site" },
+  });
   await app.register(rateLimit, { global: false });
   app.addHook("onClose", async () => {
     if (!options.database) database.close();
@@ -244,12 +282,14 @@ export async function buildServer(
       failure.message &&
       ["INVALID_SCREENSHOT", "SCREENSHOT_TOO_LARGE"].includes(failure.message)
     ) {
-      return reply.code(400).send({
-        error:
-          failure.message === "SCREENSHOT_TOO_LARGE"
-            ? "Screenshot exceeds 800 KB."
-            : "Screenshot is invalid.",
-      });
+      return reply
+        .code(failure.message === "SCREENSHOT_TOO_LARGE" ? 413 : 400)
+        .send({
+          error:
+            failure.message === "SCREENSHOT_TOO_LARGE"
+              ? "Screenshot exceeds 800 KB."
+              : "Screenshot is invalid.",
+        });
     }
     if (failure.statusCode && failure.statusCode < 500) {
       return reply
@@ -259,6 +299,8 @@ export async function buildServer(
     app.log.error(error);
     return reply.code(500).send({ error: "Internal server error." });
   });
+
+  app.get("/health", async () => ({ status: "ok" }));
 
   app.post(
     "/api/auth/register",
@@ -347,6 +389,15 @@ export async function buildServer(
     const user = await authenticatedUser(request, reply, database);
     if (!user) return;
     const body = projectSchema.parse(request.body);
+    const [{ value: projectCount }] = await database.db
+      .select({ value: count() })
+      .from(projects)
+      .where(eq(projects.ownerId, user.id));
+    if (projectCount >= limits.projects) {
+      return reply.code(409).send({
+        error: `Free plan allows up to ${limits.projects} projects.`,
+      });
+    }
     const project = {
       id: createId("prj"),
       ownerId: user.id,
@@ -406,18 +457,18 @@ export async function buildServer(
         .from(screenshots)
         .innerJoin(reports, eq(screenshots.reportId, reports.id))
         .where(eq(reports.projectId, existing.id));
-      await database.db
-        .delete(projects)
-        .where(
-          and(eq(projects.id, existing.id), eq(projects.ownerId, user.id)),
-        );
-      files.forEach((file) => {
-        try {
-          unlinkSync(file.path);
-        } catch {
-          // The database remains authoritative if a file was already absent.
-        }
-      });
+      removeScreenshotFiles(
+        config.uploadDir,
+        files.map((file) => file.path),
+      );
+      database.sqlite.transaction(() => {
+        database.db
+          .delete(projects)
+          .where(
+            and(eq(projects.id, existing.id), eq(projects.ownerId, user.id)),
+          )
+          .run();
+      })();
       return reply.code(204).send();
     },
   );
@@ -474,10 +525,17 @@ export async function buildServer(
         .limit(1);
       if (!files[0])
         return reply.code(404).send({ error: "Screenshot not found." });
+      let path: string;
+      try {
+        path = safeScreenshotPath(config.uploadDir, files[0].path);
+      } catch {
+        return reply.code(404).send({ error: "Screenshot not found." });
+      }
       return reply
         .type(files[0].mimeType)
         .header("Cache-Control", "private, no-store")
-        .send(await readFile(files[0].path));
+        .header("X-Content-Type-Options", "nosniff")
+        .send(await readFile(path));
     },
   );
 
@@ -508,14 +566,13 @@ export async function buildServer(
         .select({ path: screenshots.path })
         .from(screenshots)
         .where(eq(screenshots.reportId, report.id));
-      await database.db.delete(reports).where(eq(reports.id, report.id));
-      files.forEach((file) => {
-        try {
-          unlinkSync(file.path);
-        } catch {
-          // The database remains authoritative if a file was already absent.
-        }
-      });
+      removeScreenshotFiles(
+        config.uploadDir,
+        files.map((file) => file.path),
+      );
+      database.sqlite.transaction(() => {
+        database.db.delete(reports).where(eq(reports.id, report.id)).run();
+      })();
       return reply.code(204).send();
     },
   );
@@ -530,6 +587,15 @@ export async function buildServer(
       const body = z
         .object({ text: z.string().trim().min(1).max(2000) })
         .parse(request.body);
+      const [{ value: commentCount }] = await database.db
+        .select({ value: count() })
+        .from(comments)
+        .where(eq(comments.reportId, report.id));
+      if (commentCount >= limits.comments) {
+        return reply.code(409).send({
+          error: `Free plan allows up to ${limits.comments} comments per report.`,
+        });
+      }
       const comment = {
         id: createId("com"),
         reportId: report.id,
@@ -566,67 +632,81 @@ export async function buildServer(
     },
   );
 
-  app.post("/api/public/reports", async (request, reply) => {
-    const body = publicReportSchema.parse(request.body);
-    const values = await database.db
-      .select()
-      .from(projects)
-      .where(eq(projects.publicKey, body.projectKey))
-      .limit(1);
-    const project = values[0];
-    if (!project) return reply.code(404).send({ error: "Project not found." });
-    if (!project.active)
-      return reply.code(403).send({ error: "Project is paused." });
-    const requestOrigin = strictOrigin(request.headers.origin);
-    if (
-      !requestOrigin ||
-      requestOrigin !== projectOrigin(project.url) ||
-      new URL(body.page).origin !== requestOrigin
-    ) {
-      return reply.code(403).send({ error: "Origin is not allowed." });
-    }
-    const decoded = body.screenshot
-      ? decodeScreenshot(body.screenshot)
-      : undefined;
-    const report = {
-      id: createId("rep"),
-      projectId: project.id,
-      title: body.title,
-      description: body.description,
-      page: body.page,
-      browser: body.browser,
-      os: body.os,
-      resolution: body.resolution,
-      createdAt: new Date(),
-      priority: body.priority,
-      status: "New" as const,
-      consoleErrors: body.consoleErrors.map(sanitizeTelemetry),
-      failedRequests: body.failedRequests.map(sanitizeTelemetry),
-    };
-    const file = decoded
-      ? saveScreenshot(config.uploadDir, decoded)
-      : undefined;
-    try {
-      database.sqlite.transaction(() => {
-        database.db.insert(reports).values(report).run();
-        if (file) {
-          database.db
-            .insert(screenshots)
-            .values({ ...file, reportId: report.id, createdAt: new Date() })
-            .run();
-        }
-      })();
-    } catch (error) {
-      if (file) unlinkSync(file.path);
-      throw error;
-    }
-    reply
-      .header("Access-Control-Allow-Origin", requestOrigin)
-      .header("Vary", "Origin");
-    return reply
-      .code(201)
-      .send({ report: { ...report, screenshotId: file?.id } });
-  });
+  app.post(
+    "/api/public/reports",
+    { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
+    async (request, reply) => {
+      const body = publicReportSchema.parse(request.body);
+      const values = await database.db
+        .select()
+        .from(projects)
+        .where(eq(projects.publicKey, body.projectKey))
+        .limit(1);
+      const project = values[0];
+      if (!project)
+        return reply.code(404).send({ error: "Project not found." });
+      if (!project.active)
+        return reply.code(403).send({ error: "Project is paused." });
+      const requestOrigin = strictOrigin(request.headers.origin);
+      if (
+        !requestOrigin ||
+        requestOrigin !== projectOrigin(project.url) ||
+        new URL(body.page).origin !== requestOrigin
+      ) {
+        return reply.code(403).send({ error: "Origin is not allowed." });
+      }
+      const [{ value: reportCount }] = await database.db
+        .select({ value: count() })
+        .from(reports)
+        .where(eq(reports.projectId, project.id));
+      if (reportCount >= limits.reports) {
+        return reply.code(409).send({
+          error: `Free plan allows up to ${limits.reports} reports per project.`,
+        });
+      }
+      const decoded = body.screenshot
+        ? decodeScreenshot(body.screenshot)
+        : undefined;
+      const report = {
+        id: createId("rep"),
+        projectId: project.id,
+        title: body.title,
+        description: body.description,
+        page: body.page,
+        browser: body.browser,
+        os: body.os,
+        resolution: body.resolution,
+        createdAt: new Date(),
+        priority: body.priority,
+        status: "New" as const,
+        consoleErrors: body.consoleErrors.map(sanitizeTelemetry),
+        failedRequests: body.failedRequests.map(sanitizeTelemetry),
+      };
+      const file = decoded
+        ? saveScreenshot(config.uploadDir, decoded)
+        : undefined;
+      try {
+        database.sqlite.transaction(() => {
+          database.db.insert(reports).values(report).run();
+          if (file) {
+            database.db
+              .insert(screenshots)
+              .values({ ...file, reportId: report.id, createdAt: new Date() })
+              .run();
+          }
+        })();
+      } catch (error) {
+        if (file) unlinkSync(file.path);
+        throw error;
+      }
+      reply
+        .header("Access-Control-Allow-Origin", requestOrigin)
+        .header("Vary", "Origin");
+      return reply
+        .code(201)
+        .send({ report: { ...report, screenshotId: file?.id } });
+    },
+  );
 
   return { app, database, config };
 }
