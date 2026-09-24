@@ -1,8 +1,8 @@
 # BugCue 0.1.1
 
-BugCue is a React/Vite dashboard, an isolated external widget, and a Fastify API backed by SQLite and Drizzle ORM.
+BugCue combines a React/Vite dashboard, an isolated external widget, and a Fastify API. Development and tests use SQLite plus local private files. Production uses Supabase PostgreSQL and a private Supabase Storage bucket while Fastify serves the dashboard, `widget.js`, API, and SPA fallback from one origin.
 
-## Local installation
+## Local development
 
 Use Node.js `24.16.0`, copy `.env.example` to `.env`, then run:
 
@@ -13,38 +13,45 @@ npm run server:dev
 npm run dev
 ```
 
-The dashboard defaults to `http://localhost:5173` and the API to `http://127.0.0.1:3001`. `VITE_API_URL` must point to the API. Run the full gate with `npm run validate`.
+The dashboard defaults to `http://localhost:5173`; the API defaults to `http://127.0.0.1:3001`. Local screenshots stay below `UPLOAD_DIR`, which must not be public. Run `npm run validate` for the complete gate.
 
-## Production
+## Supabase setup
 
-Set `NODE_ENV=production`, `APP_ORIGIN`, `DATABASE_PATH`, `UPLOAD_DIR`, `API_HOST`, `API_PORT`, `SESSION_TTL_HOURS`, `LOG_LEVEL`, and the frontend `VITE_API_URL`. Production requires explicit application origin, database path, and upload directory. Terminate TLS in front of the API so the Secure session cookie is used correctly. Persist the database and uploads outside the image and never expose uploads as a static directory.
+1. Create a Supabase project and copy its PostgreSQL connection string. Use the pooler connection suitable for a persistent server and require TLS.
+2. In Storage, create the bucket named by `SUPABASE_BUCKET` and keep it private. Do not add a public read policy.
+3. Apply `server/drizzle-postgres/0000_initial.sql` with `npm run db:migrate` using the production variables. The migration mirrors the SQLite tables, indexes, ownership fields, and cascades.
+4. Keep `SUPABASE_SERVICE_ROLE_KEY` server-only. Never prefix it with `VITE_` or place it in Render build arguments.
 
-Build and start the API:
+## Render deployment
 
-```bash
-npm ci
-npm run server:build
-npm run db:migrate
-npm run server:start
-```
+Create a Blueprint from `render.yaml`. Set these secret/environment values in Render:
 
-The minimal container image can be built with `docker build -t bugcue-api .`. Its `/health` endpoint returns only `{"status":"ok"}`.
+- `APP_ORIGIN`: the final HTTPS Render service origin, with no trailing path;
+- `DATABASE_URL`: the Supabase PostgreSQL connection string;
+- `SUPABASE_URL`: the project URL;
+- `SUPABASE_SERVICE_ROLE_KEY`: the service-role key;
+- `SUPABASE_BUCKET`: the private bucket name.
 
-## Backup and restore
+The Docker image builds the frontend, widget, and API. At startup it applies the idempotent initial PostgreSQL migration and starts Fastify on Render's `PORT`. Production frontend requests default to the same origin, so `VITE_API_URL` is unnecessary. `/health` returns only `{"status":"ok"}`.
 
-Stop writes while restoring. Backups validate SQLite integrity and SHA-256 hashes for the database and uploads. The restore target must be empty.
+## Local backup and restore
+
+The backup scripts apply only to the local SQLite/file adapter. The restore target must be empty.
 
 ```bash
 npm run backup -- ./backups/2026-09-24
 npm run restore -- ./backups/2026-09-24
 ```
 
+Use Supabase-managed database backups/export and Storage tooling for production data.
+
 ## Security and limits
 
-Authenticated mutations require the exact `APP_ORIGIN`; widget reports require the registered project origin. Sessions use hashed random tokens in HttpOnly cookies. Screenshots are owner-only, path-confined, capped at 800 KB, and served with `nosniff`. The provisional free plan allows 3 projects per user, 100 reports per project, and 20 comments per report. Login, registration, and public report submission are rate-limited.
+Authenticated mutations require the exact application origin. Widget reports require the project's registered origin. Screenshots are capped at 800 KB and can only be read through the authenticated API route. The free application plan allows 3 projects per user, 100 reports per project, and 20 comments per report.
 
-## Current limitations
+## Limitations
 
-- SQLite and uploads require persistent local storage and single-writer operational care.
-- No payments, email, password recovery, teams, analytics, AI, or managed deployment.
+- Render and Supabase free services can sleep, throttle, pause, or change quotas; cold starts are expected.
+- PostgreSQL migration is one-way in this block; automatic SQLite-to-PostgreSQL data transfer is not included.
+- Production backup automation, multiple regions, payments, email, teams, analytics, AI, and custom domains are outside scope.
 - XHR telemetry remains outside scope.

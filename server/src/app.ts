@@ -1,24 +1,17 @@
 import cookie from "@fastify/cookie";
 import helmet from "@fastify/helmet";
 import rateLimit from "@fastify/rate-limit";
+import fastifyStatic from "@fastify/static";
 import bcrypt from "bcryptjs";
-import { and, count, desc, eq, gt } from "drizzle-orm";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
-import { existsSync, unlinkSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { ZodError, z } from "zod";
 import type { ServerConfig } from "./config.js";
 import { loadConfig } from "./config.js";
-import { createDatabase, type DatabaseContext } from "./db/client.js";
+import type { DatabaseAdapter, ProjectRow, UserRow } from "./db/adapter.js";
+import { createDatabase } from "./db/client.js";
 import { runMigrations } from "./db/migrations.js";
-import {
-  comments,
-  projects,
-  reports,
-  screenshots,
-  sessions,
-  users,
-} from "./db/schema.js";
+import { createPostgresDatabase } from "./db/postgres.js";
 import {
   createId,
   createPublicKey,
@@ -28,11 +21,10 @@ import {
   sanitizeTelemetry,
   strictOrigin,
 } from "./security.js";
-import {
-  decodeScreenshot,
-  safeScreenshotPath,
-  saveScreenshot,
-} from "./screenshot.js";
+import { decodeScreenshot } from "./screenshot.js";
+import type { ScreenshotStorage } from "./storage/adapter.js";
+import { createLocalScreenshotStorage } from "./storage/local.js";
+import { createSupabaseScreenshotStorage } from "./storage/supabase.js";
 
 const sessionCookie = "bugcue_session";
 const priorities = ["Low", "Medium", "High", "Critical"] as const;
@@ -87,8 +79,6 @@ const publicReportSchema = z.object({
   failedRequests: z.array(z.unknown()).max(20).default([]),
 });
 
-type UserRow = typeof users.$inferSelect;
-
 function publicUser(user: UserRow) {
   return {
     id: user.id,
@@ -98,7 +88,7 @@ function publicUser(user: UserRow) {
   };
 }
 
-function publicProject(project: typeof projects.$inferSelect) {
+function publicProject(project: ProjectRow) {
   const { ownerId: _ownerId, ...value } = project;
   void _ownerId;
   return value;
@@ -122,7 +112,7 @@ function setSessionCookie(
 async function authenticatedUser(
   request: FastifyRequest,
   reply: FastifyReply,
-  database: DatabaseContext,
+  database: DatabaseAdapter,
 ) {
   const token = request.cookies[sessionCookie];
   if (!token) {
@@ -130,73 +120,60 @@ async function authenticatedUser(
     return undefined;
   }
   const tokenHash = hashToken(token);
-  const rows = await database.db
-    .select({ user: users })
-    .from(sessions)
-    .innerJoin(users, eq(sessions.userId, users.id))
-    .where(
-      and(
-        eq(sessions.tokenHash, tokenHash),
-        gt(sessions.expiresAt, new Date()),
-      ),
-    )
-    .limit(1);
-  if (!rows[0]) {
-    await database.db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
+  const user = await database.findSessionUser(tokenHash, new Date());
+  if (!user) {
+    await database.deleteSession(tokenHash);
     reply.clearCookie(sessionCookie, { path: "/" });
     reply.code(401).send({ error: "Authentication required." });
     return undefined;
   }
-  return rows[0].user;
+  return user;
 }
 
 async function ownedProject(
-  database: DatabaseContext,
+  database: DatabaseAdapter,
   id: string,
   ownerId: string,
 ) {
-  const rows = await database.db
-    .select()
-    .from(projects)
-    .where(and(eq(projects.id, id), eq(projects.ownerId, ownerId)))
-    .limit(1);
-  return rows[0];
+  return database.findOwnedProject(id, ownerId);
 }
 
 async function ownedReport(
-  database: DatabaseContext,
+  database: DatabaseAdapter,
   id: string,
   ownerId: string,
 ) {
-  const rows = await database.db
-    .select({ report: reports })
-    .from(reports)
-    .innerJoin(projects, eq(reports.projectId, projects.id))
-    .where(and(eq(reports.id, id), eq(projects.ownerId, ownerId)))
-    .limit(1);
-  return rows[0]?.report;
+  return database.findOwnedReport(id, ownerId);
 }
 
 function projectOrigin(url: string) {
   return new URL(url).origin;
 }
 
-function removeScreenshotFiles(uploadDir: string, paths: string[]) {
-  const safePaths = paths.map((path) => safeScreenshotPath(uploadDir, path));
-  for (const path of safePaths) {
-    if (existsSync(path)) unlinkSync(path);
-  }
-}
-
 export async function buildServer(
   options: {
     config?: ServerConfig;
-    database?: DatabaseContext;
+    database?: DatabaseAdapter;
+    screenshotStorage?: ScreenshotStorage;
   } = {},
 ) {
   const config = options.config ?? loadConfig();
-  const database = options.database ?? createDatabase(config.databasePath);
-  if (!options.database) runMigrations(database);
+  const database =
+    options.database ??
+    (config.production
+      ? createPostgresDatabase(config.databaseUrl!)
+      : createDatabase(config.databasePath));
+  if (!options.database && !config.production)
+    runMigrations(database as ReturnType<typeof createDatabase>);
+  const screenshotStorage =
+    options.screenshotStorage ??
+    (config.production
+      ? createSupabaseScreenshotStorage({
+          url: config.supabaseUrl!,
+          serviceRoleKey: config.supabaseServiceRoleKey!,
+          bucket: config.supabaseBucket!,
+        })
+      : createLocalScreenshotStorage(config.uploadDir));
   const app = Fastify({
     logger:
       config.environment === "test"
@@ -229,8 +206,14 @@ export async function buildServer(
     crossOriginResourcePolicy: { policy: "same-site" },
   });
   await app.register(rateLimit, { global: false });
+  if (config.production && existsSync(config.staticDir)) {
+    await app.register(fastifyStatic, {
+      root: config.staticDir,
+      wildcard: false,
+    });
+  }
   app.addHook("onClose", async () => {
-    if (!options.database) database.close();
+    if (!options.database) await database.close();
   });
   app.addHook("onRequest", async (request, reply) => {
     const requestOrigin = request.headers.origin;
@@ -308,12 +291,8 @@ export async function buildServer(
     async (request, reply) => {
       const body = registerSchema.parse(request.body);
       const email = normalizeEmail(body.email);
-      const existing = await database.db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.email, email))
-        .limit(1);
-      if (existing.length)
+      const existing = await database.findUserByEmail(email);
+      if (existing)
         return reply.code(409).send({ error: "Email is already registered." });
       const user = {
         id: createId("usr"),
@@ -322,7 +301,7 @@ export async function buildServer(
         passwordHash: await bcrypt.hash(body.password, config.bcryptRounds),
         createdAt: new Date(),
       };
-      await database.db.insert(users).values(user);
+      await database.insertUser(user);
       return reply.code(201).send({ user: publicUser(user) });
     },
   );
@@ -333,37 +312,30 @@ export async function buildServer(
     async (request, reply) => {
       const body = credentialsSchema.parse(request.body);
       const email = normalizeEmail(body.email);
-      const rows = await database.db
-        .select()
-        .from(users)
-        .where(eq(users.email, email))
-        .limit(1);
+      const user = await database.findUserByEmail(email);
       const valid = await bcrypt.compare(
         body.password,
-        rows[0]?.passwordHash ?? dummyPasswordHash,
+        user?.passwordHash ?? dummyPasswordHash,
       );
-      if (!rows[0] || !valid)
+      if (!user || !valid)
         return reply.code(401).send({ error: "Invalid email or password." });
       const token = createSessionToken();
       const now = new Date();
-      await database.db.insert(sessions).values({
+      await database.insertSession({
         id: createId("ses"),
-        userId: rows[0].id,
+        userId: user.id,
         tokenHash: hashToken(token),
         expiresAt: new Date(now.getTime() + config.sessionTtlMs),
         createdAt: now,
       });
       setSessionCookie(reply, token, config);
-      return { user: publicUser(rows[0]) };
+      return { user: publicUser(user) };
     },
   );
 
   app.post("/api/auth/logout", async (request, reply) => {
     const token = request.cookies[sessionCookie];
-    if (token)
-      await database.db
-        .delete(sessions)
-        .where(eq(sessions.tokenHash, hashToken(token)));
+    if (token) await database.deleteSession(hashToken(token));
     reply.clearCookie(sessionCookie, { path: "/" });
     return reply.code(204).send();
   });
@@ -377,11 +349,7 @@ export async function buildServer(
   app.get("/api/projects", async (request, reply) => {
     const user = await authenticatedUser(request, reply, database);
     if (!user) return;
-    const values = await database.db
-      .select()
-      .from(projects)
-      .where(eq(projects.ownerId, user.id))
-      .orderBy(desc(projects.createdAt));
+    const values = await database.listProjects(user.id);
     return { projects: values.map(publicProject) };
   });
 
@@ -389,10 +357,7 @@ export async function buildServer(
     const user = await authenticatedUser(request, reply, database);
     if (!user) return;
     const body = projectSchema.parse(request.body);
-    const [{ value: projectCount }] = await database.db
-      .select({ value: count() })
-      .from(projects)
-      .where(eq(projects.ownerId, user.id));
+    const projectCount = await database.countProjects(user.id);
     if (projectCount >= limits.projects) {
       return reply.code(409).send({
         error: `Free plan allows up to ${limits.projects} projects.`,
@@ -405,7 +370,7 @@ export async function buildServer(
       createdAt: new Date(),
       ...body,
     };
-    await database.db.insert(projects).values(project);
+    await database.insertProject(project);
     return reply.code(201).send({ project: publicProject(project) });
   });
 
@@ -433,12 +398,7 @@ export async function buildServer(
         .partial()
         .refine((value) => Object.keys(value).length > 0)
         .parse(request.body);
-      await database.db
-        .update(projects)
-        .set(changes)
-        .where(
-          and(eq(projects.id, existing.id), eq(projects.ownerId, user.id)),
-        );
+      await database.updateProject(existing.id, user.id, changes);
       const project = await ownedProject(database, existing.id, user.id);
       return { project: publicProject(project!) };
     },
@@ -452,23 +412,9 @@ export async function buildServer(
       const existing = await ownedProject(database, request.params.id, user.id);
       if (!existing)
         return reply.code(404).send({ error: "Project not found." });
-      const files = await database.db
-        .select({ path: screenshots.path })
-        .from(screenshots)
-        .innerJoin(reports, eq(screenshots.reportId, reports.id))
-        .where(eq(reports.projectId, existing.id));
-      removeScreenshotFiles(
-        config.uploadDir,
-        files.map((file) => file.path),
-      );
-      database.sqlite.transaction(() => {
-        database.db
-          .delete(projects)
-          .where(
-            and(eq(projects.id, existing.id), eq(projects.ownerId, user.id)),
-          )
-          .run();
-      })();
+      const paths = await database.screenshotPathsForProject(existing.id);
+      await screenshotStorage.delete(paths);
+      await database.deleteProject(existing.id, user.id);
       return reply.code(204).send();
     },
   );
@@ -476,13 +422,7 @@ export async function buildServer(
   app.get("/api/reports", async (request, reply) => {
     const user = await authenticatedUser(request, reply, database);
     if (!user) return;
-    const values = await database.db
-      .select({ report: reports })
-      .from(reports)
-      .innerJoin(projects, eq(reports.projectId, projects.id))
-      .where(eq(projects.ownerId, user.id))
-      .orderBy(desc(reports.createdAt));
-    return { reports: values.map((value) => value.report) };
+    return { reports: await database.listReports(user.id) };
   });
 
   app.get<{ Params: { id: string } }>(
@@ -492,20 +432,13 @@ export async function buildServer(
       if (!user) return;
       const report = await ownedReport(database, request.params.id, user.id);
       if (!report) return reply.code(404).send({ error: "Report not found." });
-      const reportComments = await database.db
-        .select()
-        .from(comments)
-        .where(eq(comments.reportId, report.id));
-      const screenshot = await database.db
-        .select({ id: screenshots.id })
-        .from(screenshots)
-        .where(eq(screenshots.reportId, report.id))
-        .limit(1);
+      const reportComments = await database.listComments(report.id);
+      const screenshot = await database.findScreenshot(report.id);
       return {
         report: {
           ...report,
           comments: reportComments,
-          screenshotId: screenshot[0]?.id,
+          screenshotId: screenshot?.id,
         },
       };
     },
@@ -518,24 +451,19 @@ export async function buildServer(
       if (!user) return;
       const report = await ownedReport(database, request.params.id, user.id);
       if (!report) return reply.code(404).send({ error: "Report not found." });
-      const files = await database.db
-        .select()
-        .from(screenshots)
-        .where(eq(screenshots.reportId, report.id))
-        .limit(1);
-      if (!files[0])
+      const file = await database.findScreenshot(report.id);
+      if (!file)
         return reply.code(404).send({ error: "Screenshot not found." });
-      let path: string;
       try {
-        path = safeScreenshotPath(config.uploadDir, files[0].path);
+        const contents = await screenshotStorage.read(file.path);
+        return reply
+          .type(file.mimeType)
+          .header("Cache-Control", "private, no-store")
+          .header("X-Content-Type-Options", "nosniff")
+          .send(contents);
       } catch {
         return reply.code(404).send({ error: "Screenshot not found." });
       }
-      return reply
-        .type(files[0].mimeType)
-        .header("Cache-Control", "private, no-store")
-        .header("X-Content-Type-Options", "nosniff")
-        .send(await readFile(path));
     },
   );
 
@@ -547,10 +475,7 @@ export async function buildServer(
       const report = await ownedReport(database, request.params.id, user.id);
       if (!report) return reply.code(404).send({ error: "Report not found." });
       const changes = reportPatchSchema.parse(request.body);
-      await database.db
-        .update(reports)
-        .set(changes)
-        .where(eq(reports.id, report.id));
+      await database.updateReport(report.id, changes);
       return { report: { ...report, ...changes } };
     },
   );
@@ -562,17 +487,9 @@ export async function buildServer(
       if (!user) return;
       const report = await ownedReport(database, request.params.id, user.id);
       if (!report) return reply.code(404).send({ error: "Report not found." });
-      const files = await database.db
-        .select({ path: screenshots.path })
-        .from(screenshots)
-        .where(eq(screenshots.reportId, report.id));
-      removeScreenshotFiles(
-        config.uploadDir,
-        files.map((file) => file.path),
-      );
-      database.sqlite.transaction(() => {
-        database.db.delete(reports).where(eq(reports.id, report.id)).run();
-      })();
+      const paths = await database.screenshotPathsForReport(report.id);
+      await screenshotStorage.delete(paths);
+      await database.deleteReport(report.id);
       return reply.code(204).send();
     },
   );
@@ -587,10 +504,7 @@ export async function buildServer(
       const body = z
         .object({ text: z.string().trim().min(1).max(2000) })
         .parse(request.body);
-      const [{ value: commentCount }] = await database.db
-        .select({ value: count() })
-        .from(comments)
-        .where(eq(comments.reportId, report.id));
+      const commentCount = await database.countComments(report.id);
       if (commentCount >= limits.comments) {
         return reply.code(409).send({
           error: `Free plan allows up to ${limits.comments} comments per report.`,
@@ -603,7 +517,7 @@ export async function buildServer(
         text: body.text,
         createdAt: new Date(),
       };
-      await database.db.insert(comments).values(comment);
+      await database.insertComment(comment);
       return reply.code(201).send({ comment });
     },
   );
@@ -611,12 +525,7 @@ export async function buildServer(
   app.get<{ Params: { publicKey: string } }>(
     "/api/public/projects/:publicKey",
     async (request, reply) => {
-      const values = await database.db
-        .select()
-        .from(projects)
-        .where(eq(projects.publicKey, request.params.publicKey))
-        .limit(1);
-      const project = values[0];
+      const project = await database.findProjectByKey(request.params.publicKey);
       if (!project)
         return reply.code(404).send({ error: "Project not found." });
       if (!project.active)
@@ -637,12 +546,7 @@ export async function buildServer(
     { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } },
     async (request, reply) => {
       const body = publicReportSchema.parse(request.body);
-      const values = await database.db
-        .select()
-        .from(projects)
-        .where(eq(projects.publicKey, body.projectKey))
-        .limit(1);
-      const project = values[0];
+      const project = await database.findProjectByKey(body.projectKey);
       if (!project)
         return reply.code(404).send({ error: "Project not found." });
       if (!project.active)
@@ -655,10 +559,7 @@ export async function buildServer(
       ) {
         return reply.code(403).send({ error: "Origin is not allowed." });
       }
-      const [{ value: reportCount }] = await database.db
-        .select({ value: count() })
-        .from(reports)
-        .where(eq(reports.projectId, project.id));
+      const reportCount = await database.countReports(project.id);
       if (reportCount >= limits.reports) {
         return reply.code(409).send({
           error: `Free plan allows up to ${limits.reports} reports per project.`,
@@ -682,21 +583,16 @@ export async function buildServer(
         consoleErrors: body.consoleErrors.map(sanitizeTelemetry),
         failedRequests: body.failedRequests.map(sanitizeTelemetry),
       };
-      const file = decoded
-        ? saveScreenshot(config.uploadDir, decoded)
-        : undefined;
+      const file = decoded ? await screenshotStorage.save(decoded) : undefined;
       try {
-        database.sqlite.transaction(() => {
-          database.db.insert(reports).values(report).run();
-          if (file) {
-            database.db
-              .insert(screenshots)
-              .values({ ...file, reportId: report.id, createdAt: new Date() })
-              .run();
-          }
-        })();
+        await database.insertReport(
+          report,
+          file
+            ? { ...file, reportId: report.id, createdAt: new Date() }
+            : undefined,
+        );
       } catch (error) {
-        if (file) unlinkSync(file.path);
+        if (file) await screenshotStorage.delete([file.path]);
         throw error;
       }
       reply
@@ -707,6 +603,15 @@ export async function buildServer(
         .send({ report: { ...report, screenshotId: file?.id } });
     },
   );
+
+  if (config.production && existsSync(config.staticDir)) {
+    app.setNotFoundHandler((request, reply) => {
+      if (request.method === "GET" && !request.url.startsWith("/api/")) {
+        return reply.type("text/html").sendFile("index.html");
+      }
+      return reply.code(404).send({ error: "Not found." });
+    });
+  }
 
   return { app, database, config };
 }

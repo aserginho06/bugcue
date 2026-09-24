@@ -2,7 +2,8 @@ import { z } from "zod";
 import { resolve, sep } from "node:path";
 
 const configSchema = z.object({
-  API_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
+  API_PORT: z.coerce.number().int().min(1).max(65535).optional(),
+  PORT: z.coerce.number().int().min(1).max(65535).optional(),
   API_HOST: z.string().min(1).default("127.0.0.1"),
   DATABASE_PATH: z.string().min(1).default("./data/bugcue.sqlite"),
   UPLOAD_DIR: z.string().min(1).default("./data/uploads"),
@@ -11,6 +12,10 @@ const configSchema = z.object({
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
     .default("info"),
+  DATABASE_URL: z.string().url().optional(),
+  SUPABASE_URL: z.string().url().optional(),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().min(20).optional(),
+  SUPABASE_BUCKET: z.string().min(1).optional(),
   NODE_ENV: z
     .enum(["development", "test", "production"])
     .default("development"),
@@ -27,6 +32,11 @@ export type ServerConfig = {
   environment: "development" | "test" | "production";
   logLevel: "fatal" | "error" | "warn" | "info" | "debug" | "trace" | "silent";
   bcryptRounds: number;
+  databaseUrl?: string;
+  supabaseUrl?: string;
+  supabaseServiceRoleKey?: string;
+  supabaseBucket?: string;
+  staticDir: string;
 };
 
 export function loadConfig(
@@ -34,7 +44,13 @@ export function loadConfig(
 ): ServerConfig {
   const value = configSchema.parse(environment);
   if (value.NODE_ENV === "production") {
-    for (const name of ["APP_ORIGIN", "DATABASE_PATH", "UPLOAD_DIR"] as const) {
+    for (const name of [
+      "APP_ORIGIN",
+      "DATABASE_URL",
+      "SUPABASE_URL",
+      "SUPABASE_SERVICE_ROLE_KEY",
+      "SUPABASE_BUCKET",
+    ] as const) {
       if (!environment[name]) {
         throw new Error(`${name} is required in production.`);
       }
@@ -46,7 +62,7 @@ export function loadConfig(
     throw new Error("UPLOAD_DIR must be outside the public directory.");
   }
   return {
-    port: value.API_PORT,
+    port: value.API_PORT ?? value.PORT ?? 3001,
     host: value.API_HOST,
     databasePath: value.DATABASE_PATH,
     uploadDir,
@@ -56,5 +72,10 @@ export function loadConfig(
     environment: value.NODE_ENV,
     logLevel: value.LOG_LEVEL,
     bcryptRounds: 12,
+    databaseUrl: value.DATABASE_URL,
+    supabaseUrl: value.SUPABASE_URL,
+    supabaseServiceRoleKey: value.SUPABASE_SERVICE_ROLE_KEY,
+    supabaseBucket: value.SUPABASE_BUCKET,
+    staticDir: resolve("dist"),
   };
 }

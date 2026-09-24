@@ -1,4 +1,10 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -7,6 +13,7 @@ import { createDatabase, type DatabaseContext } from "../src/db/client.js";
 import { runMigrations } from "../src/db/migrations.js";
 import { comments, reports, screenshots, sessions } from "../src/db/schema.js";
 import { createId } from "../src/security.js";
+import { createLocalScreenshotStorage } from "../src/storage/local.js";
 
 const appOrigin = "http://dashboard.test";
 const widgetOrigin = "https://client.example";
@@ -33,6 +40,7 @@ describe("BugCue server", () => {
         environment: "test",
         logLevel: "silent",
         bcryptRounds: 4,
+        staticDir: join(temporaryDirectory, "dist"),
       },
     });
   });
@@ -520,6 +528,38 @@ describe("BugCue server", () => {
     expect(response.json()).toEqual({ status: "ok" });
     expect(response.headers["x-content-type-options"]).toBe("nosniff");
     expect(response.body).not.toContain("database");
+  });
+
+  it("serves frontend, widget and SPA fallback without swallowing API 404s", async () => {
+    const staticDir = join(temporaryDirectory, "cloud-dist");
+    mkdirSync(staticDir);
+    writeFileSync(join(staticDir, "index.html"), "<main>BugCue cloud</main>");
+    writeFileSync(join(staticDir, "widget.js"), "window.cloudWidget=true");
+    const cloud = await buildServer({
+      database,
+      screenshotStorage: createLocalScreenshotStorage(
+        join(temporaryDirectory, "cloud-uploads"),
+      ),
+      config: {
+        ...server.config,
+        production: true,
+        environment: "production",
+        staticDir,
+      },
+    });
+    expect((await cloud.app.inject({ url: "/" })).body).toContain(
+      "BugCue cloud",
+    );
+    expect((await cloud.app.inject({ url: "/widget.js" })).body).toContain(
+      "cloudWidget",
+    );
+    expect((await cloud.app.inject({ url: "/app/reports" })).body).toContain(
+      "BugCue cloud",
+    );
+    const missingApi = await cloud.app.inject({ url: "/api/missing" });
+    expect(missingApi.statusCode).toBe(404);
+    expect(missingApi.json()).toEqual({ error: "Not found." });
+    await cloud.app.close();
   });
 
   it("enforces free project, report and comment limits", async () => {

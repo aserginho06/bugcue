@@ -16,8 +16,10 @@ describe("server configuration", () => {
       loadConfig({
         NODE_ENV: "production",
         APP_ORIGIN: "https://app.example.com",
-        DATABASE_PATH: "./data/app.sqlite",
-        UPLOAD_DIR: "./data/uploads",
+        DATABASE_URL: "postgresql://user:password@db.example.com:5432/app",
+        SUPABASE_URL: "https://project.supabase.co",
+        SUPABASE_SERVICE_ROLE_KEY: "service-role-key-with-enough-length",
+        SUPABASE_BUCKET: "private-screenshots",
       }),
     ).not.toThrow();
   });

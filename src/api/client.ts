@@ -1,6 +1,10 @@
-const apiUrl = (
-  import.meta.env.VITE_API_URL ?? "http://127.0.0.1:3001"
-).replace(/\/$/, "");
+const defaultApiUrl = import.meta.env.PROD
+  ? window.location.origin
+  : "http://127.0.0.1:3001";
+const apiUrl = (import.meta.env.VITE_API_URL ?? defaultApiUrl).replace(
+  /\/$/,
+  "",
+);
 
 export class ApiError extends Error {
   constructor(
