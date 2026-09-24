@@ -69,4 +69,19 @@ describe("screenshot storage adapters", () => {
     );
     expect(request).not.toHaveBeenCalled();
   });
+
+  it("maps Supabase upload failures to a safe storage error", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockRejectedValue(new Error("secret"));
+    const storage = createSupabaseScreenshotStorage({
+      url: "https://project.supabase.co",
+      serviceRoleKey: "service-role-key-with-enough-length",
+      bucket: "private-screenshots",
+      fetch: request,
+    });
+    await expect(storage.save(png)).rejects.toThrow(
+      "SCREENSHOT_STORAGE_FAILED",
+    );
+  });
 });

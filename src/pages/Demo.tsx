@@ -8,7 +8,6 @@ import {
 import { Link, useLocation } from "react-router-dom";
 import Widget from "../components/Widget";
 import { Logo } from "../components/UI";
-import { useData } from "../data/DataContext";
 import type { Project } from "../types";
 export default function Demo() {
   const inside = useLocation().pathname.startsWith("/app/");
@@ -108,16 +107,7 @@ export default function Demo() {
           The widget below writes directly to Reports in this dashboard.
         </div>
       )}
-      {inside && <DashboardWidget />}
       {!inside && <Widget project={publicDemoProject} demoMode />}
     </div>
   );
-}
-
-function DashboardWidget() {
-  const { projects } = useData();
-  const project = projects.find(
-    (item) => new URL(item.url).origin === location.origin,
-  );
-  return project ? <Widget project={project} demoMode /> : null;
 }

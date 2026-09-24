@@ -102,10 +102,18 @@ h3,
 .primary:disabled {
   opacity: 0.6;
   cursor: wait;
+  color: #fff;
 }
 .ghost {
   background: #18181e;
   border-color: #303038;
+  color: #f5f3ff;
+}
+.ghost:disabled,
+.small-btn:disabled {
+  color: #c9c6d2;
+  opacity: 0.65;
+  cursor: not-allowed;
 }
 .ghost:hover,
 .small-btn:hover {

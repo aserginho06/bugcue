@@ -83,6 +83,37 @@ function trackedProcess(command, args, options = {}) {
   return { child, output: () => output };
 }
 
+async function expectButtonContrast(locator, label) {
+  const { color, backgroundColor } = await locator.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { color: style.color, backgroundColor: style.backgroundColor };
+  });
+  const channels = (value) =>
+    value
+      .match(/[\d.]+/g)
+      ?.slice(0, 3)
+      .map(Number);
+  const luminance = (value) => {
+    const rgb = channels(value);
+    if (!rgb) return 0;
+    const linear = rgb.map((channel) => {
+      const normalized = channel / 255;
+      return normalized <= 0.04045
+        ? normalized / 12.92
+        : ((normalized + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+  };
+  const foreground = luminance(color);
+  const background = luminance(backgroundColor);
+  const ratio =
+    (Math.max(foreground, background) + 0.05) /
+    (Math.min(foreground, background) + 0.05);
+  if (ratio < 3) {
+    throw new Error(`${label} has insufficient contrast (${ratio.toFixed(2)})`);
+  }
+}
+
 const smokeDirectory = await mkdtemp(join(tmpdir(), "bugcue-smoke-"));
 const startApi = () =>
   trackedProcess(
@@ -161,6 +192,7 @@ try {
   await page.getByRole("button", { name: "Create account" }).click();
   await page.waitForURL(`${appUrl}/app`);
   await page.getByText("WORKSPACE OVERVIEW").waitFor();
+  await page.getByText("Good morning, Smoke Owner.").waitFor();
   const errors = [];
   const onConsole = (message) => {
     if (message.type() === "error") errors.push(message.text());
@@ -181,6 +213,37 @@ try {
   const publicKey = (await projectCard.locator("code").textContent())?.trim();
   if (!publicKey)
     throw new Error("Created project did not expose its public key");
+
+  await page.getByRole("button", { name: "New project" }).click();
+  await page.getByLabel("Project name").fill("BugCue Dashboard");
+  await page.getByLabel("Allowed URL").fill(appUrl);
+  await page.getByRole("button", { name: "Save project" }).click();
+  await page
+    .locator(".project-card")
+    .filter({ hasText: "BugCue Dashboard" })
+    .waitFor();
+  await page.getByRole("button", { name: "Report a problem" }).waitFor();
+  await page.goto(`${appUrl}/app`);
+  await page.getByText("Good morning, Smoke Owner.").waitFor();
+  await page.getByRole("button", { name: "Report a problem" }).click();
+  const cancelButton = page.getByRole("button", { name: "Cancel" });
+  const captureButton = page.getByRole("button", {
+    name: "Capture visible page",
+  });
+  await expectButtonContrast(cancelButton, "Cancel");
+  await expectButtonContrast(captureButton, "Capture visible page");
+  await page.getByLabel("Short title").fill("Dashboard widget report");
+  await page
+    .getByLabel("What happened?")
+    .fill("The authenticated dashboard widget sent this report.");
+  await page.getByLabel("Include a screenshot").uncheck();
+  await page.getByRole("button", { name: "Send report" }).click();
+  await page.getByText("Report sent. Thank you!").waitFor();
+  await page.getByRole("button", { name: "Done" }).click();
+  await page.goto(`${appUrl}/app/reports`);
+  await page.reload({ waitUntil: "networkidle" });
+  await page.getByRole("button", { name: "Report a problem" }).waitFor();
+  await page.getByText("Dashboard widget report").waitFor();
 
   const foreignPage = await browser.newPage();
   await foreignPage.goto(

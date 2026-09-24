@@ -503,6 +503,51 @@ describe("BugCue server", () => {
     expect(oversized.statusCode).toBe(413);
   });
 
+  it("returns a safe error when screenshot storage fails", async () => {
+    await server.app.close();
+    server = await buildServer({
+      database,
+      screenshotStorage: {
+        async save() {
+          throw new Error("SCREENSHOT_STORAGE_FAILED");
+        },
+        async read() {
+          throw new Error("SCREENSHOT_NOT_FOUND");
+        },
+        async delete() {},
+      },
+      config: {
+        port: 3001,
+        host: "127.0.0.1",
+        databasePath: ":memory:",
+        uploadDir: join(temporaryDirectory, "uploads"),
+        appOrigin,
+        sessionTtlMs: 60 * 60 * 1000,
+        production: false,
+        environment: "test",
+        logLevel: "silent",
+        bcryptRounds: 4,
+        staticDir: join(temporaryDirectory, "dist"),
+      },
+    });
+    const cookie = await authenticated();
+    const project = await createProject(cookie);
+    const png = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]).toString(
+      "base64",
+    );
+    const response = await server.app.inject({
+      method: "POST",
+      url: "/api/public/reports",
+      headers: { origin: widgetOrigin },
+      payload: publicReport(project.publicKey, `data:image/png;base64,${png}`),
+    });
+    expect(response.statusCode).toBe(503);
+    expect(response.json()).toEqual({
+      error: "Screenshot could not be stored. Try again without it.",
+    });
+    expect(await database.db.select().from(reports)).toHaveLength(0);
+  });
+
   it("binds comments to the report owner", async () => {
     const cookieA = await authenticated("a@example.com");
     const project = await createProject(cookieA);

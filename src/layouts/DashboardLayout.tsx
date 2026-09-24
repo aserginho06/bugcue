@@ -17,11 +17,24 @@ import {
 import { Logo } from "../components/UI";
 import { useLocale } from "../i18n";
 import { useAuth } from "../auth/AuthContext";
-import { DataProvider } from "../data/DataContext";
+import Widget from "../components/Widget";
+import { DataProvider, useData } from "../data/DataContext";
 export default function DashboardLayout() {
-  const { dashboard } = useLocale();
   const { user, loading, logout } = useAuth();
   const location = useLocation();
+  if (loading) return <div className="page">Loading...</div>;
+  if (!user)
+    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  return (
+    <DataProvider>
+      <DashboardShell logout={logout} />
+    </DataProvider>
+  );
+}
+
+function DashboardShell({ logout }: { logout: () => Promise<void> }) {
+  const { dashboard } = useLocale();
+  const { projects } = useData();
   const navigate = useNavigate();
   const nav = [
     ["/app", dashboard.overview, LayoutDashboard],
@@ -30,11 +43,13 @@ export default function DashboardLayout() {
     ["/app/demo", dashboard.demo, BarChart3],
     ["/app/settings", dashboard.settings, Settings],
   ] as const;
-  if (loading) return <div className="page">Loading...</div>;
-  if (!user)
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  const project =
+    projects.find(
+      (item) =>
+        item.active && new URL(item.url).origin === window.location.origin,
+    ) ?? projects.find((item) => item.active);
   return (
-    <DataProvider>
+    <>
       <div className="shell">
         <aside className="sidebar">
           <div className="side-brand">
@@ -66,6 +81,7 @@ export default function DashboardLayout() {
           <Outlet />
         </main>
       </div>
-    </DataProvider>
+      {project && <Widget project={project} demoMode />}
+    </>
   );
 }

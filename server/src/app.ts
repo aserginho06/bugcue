@@ -285,6 +285,11 @@ export async function buildServer(
               : "Screenshot is invalid.",
         });
     }
+    if (failure.message === "SCREENSHOT_STORAGE_FAILED") {
+      return reply.code(503).send({
+        error: "Screenshot could not be stored. Try again without it.",
+      });
+    }
     if (failure.statusCode && failure.statusCode < 500) {
       return reply
         .code(failure.statusCode)

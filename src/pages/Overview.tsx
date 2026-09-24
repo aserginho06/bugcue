@@ -10,8 +10,10 @@ import { Link } from "react-router-dom";
 import { Badge, PageHead } from "../components/UI";
 import { useLocale } from "../i18n";
 import { useData } from "../data/DataContext";
+import { useAuth } from "../auth/AuthContext";
 export default function Overview() {
   const { dashboard } = useLocale();
+  const { user } = useAuth();
   const { reports, projects, loading, error } = useData();
   if (loading) return <div className="page">Loading workspace...</div>;
   if (error)
@@ -43,11 +45,13 @@ export default function Overview() {
     ],
   ] as const;
   const priorities = ["Critical", "High", "Medium", "Low"] as const;
+  const displayName =
+    user?.name.trim() || user?.email.split("@")[0] || "BugCue user";
   return (
     <div className="page">
       <PageHead
         eyebrow="WORKSPACE OVERVIEW"
-        title={dashboard.greeting}
+        title={dashboard.greeting.replace("Alex", displayName)}
         description={dashboard.overviewDescription}
         action={
           <Link className="primary" to="/app/demo">

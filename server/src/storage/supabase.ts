@@ -21,19 +21,23 @@ export function createSupabaseScreenshotStorage(options: {
     async save(decoded) {
       const id = createId("shot");
       const path = `screenshots/${id}.${decoded.extension}`;
-      const response = await request(
-        objectUrl(options.url, options.bucket, path),
-        {
-          method: "POST",
-          headers: {
-            ...headers,
-            "content-type": decoded.mimeType,
-            "x-upsert": "false",
+      try {
+        const response = await request(
+          objectUrl(options.url, options.bucket, path),
+          {
+            method: "POST",
+            headers: {
+              ...headers,
+              "content-type": decoded.mimeType,
+              "x-upsert": "false",
+            },
+            body: decoded.data,
           },
-          body: decoded.data,
-        },
-      );
-      if (!response.ok) throw new Error("SCREENSHOT_STORAGE_FAILED");
+        );
+        if (!response.ok) throw new Error("SCREENSHOT_STORAGE_FAILED");
+      } catch {
+        throw new Error("SCREENSHOT_STORAGE_FAILED");
+      }
       return {
         id,
         path,
