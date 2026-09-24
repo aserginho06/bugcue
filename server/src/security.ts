@@ -23,7 +23,7 @@ export function sanitizeTelemetry(value: unknown): string {
     )
     .replace(/\bbearer\s+[A-Za-z0-9._~+/-]+=*/gi, "Bearer [redacted]")
     .replace(
-      /\b(password|senha|token|api[_-]?key|apikey|x-api-key)\s*[:=]?\s*[^\s,;]+/gi,
+      /\b(password|senha|token|api[\s_-]?key|apikey|x-api-key)\s*[:=]?\s*[^\s,;]+/gi,
       "$1 [redacted]",
     )
     .slice(0, maxMessageLength);

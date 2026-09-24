@@ -14,6 +14,7 @@ import { api } from "../api";
 type WidgetProps = {
   project: Project;
   demoMode?: boolean;
+  onReportSubmitted?: () => Promise<void>;
 };
 
 function platform() {
@@ -50,7 +51,11 @@ async function captureVisiblePage(): Promise<string> {
   return canvas.toDataURL("image/jpeg", 0.68);
 }
 
-export default function Widget({ project, demoMode = false }: WidgetProps) {
+export default function Widget({
+  project,
+  demoMode = false,
+  onReportSubmitted,
+}: WidgetProps) {
   const { t } = useLocale(project.language);
   const projectActive = project.active;
   const collectConsole = project.collectConsole;
@@ -136,6 +141,7 @@ export default function Widget({ project, demoMode = false }: WidgetProps) {
           ? [...(telemetry.current?.failedRequests ?? [])]
           : [],
       });
+      await onReportSubmitted?.();
       setSent(true);
     } catch (failure) {
       setError(

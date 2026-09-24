@@ -1,5 +1,14 @@
 import { createId } from "../security.js";
+import { sanitizeTelemetry } from "../security.js";
 import type { ScreenshotStorage } from "./adapter.js";
+
+export type SupabaseStorageDiagnostic = {
+  status: number;
+  code: string;
+  message: string;
+  bucket: string;
+  path: string;
+};
 
 function objectUrl(baseUrl: string, bucket: string, path: string) {
   const encoded = path.split("/").map(encodeURIComponent).join("/");
@@ -14,31 +23,70 @@ export function createSupabaseScreenshotStorage(options: {
   serviceRoleKey: string;
   bucket: string;
   fetch?: typeof fetch;
+  logDiagnostic?: (diagnostic: SupabaseStorageDiagnostic) => void;
 }): ScreenshotStorage {
   const request = options.fetch ?? fetch;
-  const headers = {
+  const logDiagnostic =
+    options.logDiagnostic ??
+    ((diagnostic: SupabaseStorageDiagnostic) => {
+      process.stderr.write(
+        `${JSON.stringify({ event: "supabase-storage-upload-failed", ...diagnostic })}\n`,
+      );
+    });
+  const headers: Record<string, string> = {
     apikey: options.serviceRoleKey,
-    authorization: `Bearer ${options.serviceRoleKey}`,
   };
+  if (options.serviceRoleKey.startsWith("eyJ")) {
+    headers.authorization = `Bearer ${options.serviceRoleKey}`;
+  }
   return {
     async save(decoded) {
       const id = createId("shot");
       const path = `screenshots/${id}.${decoded.extension}`;
+      let response: Response;
       try {
-        const response = await request(
-          objectUrl(options.url, options.bucket, path),
-          {
-            method: "POST",
-            headers: {
-              ...headers,
-              "content-type": decoded.mimeType,
-              "x-upsert": "false",
-            },
-            body: decoded.data,
+        response = await request(objectUrl(options.url, options.bucket, path), {
+          method: "POST",
+          headers: {
+            ...headers,
+            "content-type": decoded.mimeType,
+            "x-upsert": "false",
           },
-        );
-        if (!response.ok) throw new Error("SCREENSHOT_STORAGE_FAILED");
+          body: decoded.data,
+        });
       } catch {
+        logDiagnostic({
+          status: 0,
+          code: "NETWORK_ERROR",
+          message: "Supabase Storage request failed.",
+          bucket: options.bucket,
+          path,
+        });
+        throw new Error("SCREENSHOT_STORAGE_FAILED");
+      }
+      if (!response.ok) {
+        const payload = (await response
+          .clone()
+          .json()
+          .catch(() => undefined)) as
+          | {
+              code?: unknown;
+              statusCode?: unknown;
+              error?: unknown;
+              message?: unknown;
+            }
+          | undefined;
+        logDiagnostic({
+          status: response.status,
+          code: sanitizeTelemetry(
+            payload?.code ?? payload?.statusCode ?? payload?.error ?? "UNKNOWN",
+          ),
+          message: sanitizeTelemetry(
+            payload?.message ?? response.statusText ?? "Upload rejected.",
+          ),
+          bucket: options.bucket,
+          path,
+        });
         throw new Error("SCREENSHOT_STORAGE_FAILED");
       }
       return {

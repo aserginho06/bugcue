@@ -34,7 +34,7 @@ export default function DashboardLayout() {
 
 function DashboardShell({ logout }: { logout: () => Promise<void> }) {
   const { dashboard } = useLocale();
-  const { projects } = useData();
+  const { projects, refresh } = useData();
   const navigate = useNavigate();
   const nav = [
     ["/app", dashboard.overview, LayoutDashboard],
@@ -81,7 +81,9 @@ function DashboardShell({ logout }: { logout: () => Promise<void> }) {
           <Outlet />
         </main>
       </div>
-      {project && <Widget project={project} demoMode />}
+      {project && (
+        <Widget project={project} demoMode onReportSubmitted={refresh} />
+      )}
     </>
   );
 }

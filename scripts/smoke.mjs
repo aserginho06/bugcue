@@ -241,9 +241,16 @@ try {
   await page.getByText("Report sent. Thank you!").waitFor();
   await page.getByRole("button", { name: "Done" }).click();
   await page.goto(`${appUrl}/app/reports`);
-  await page.reload({ waitUntil: "networkidle" });
   await page.getByRole("button", { name: "Report a problem" }).waitFor();
   await page.getByText("Dashboard widget report").waitFor();
+  await page.reload({ waitUntil: "networkidle" });
+  if (
+    (await page
+      .getByText("Dashboard widget report", { exact: true })
+      .count()) !== 1
+  ) {
+    throw new Error("Report refresh created a duplicate dashboard entry");
+  }
 
   const foreignPage = await browser.newPage();
   await foreignPage.goto(

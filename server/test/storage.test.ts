@@ -9,6 +9,7 @@ import { createSupabaseScreenshotStorage } from "../src/storage/supabase.js";
 const png = decodeScreenshot(
   `data:image/png;base64,${Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]).toString("base64")}`,
 );
+const legacyServiceRoleKey = "eyJ.service-role.signature";
 
 describe("screenshot storage adapters", () => {
   const directories: string[] = [];
@@ -37,7 +38,7 @@ describe("screenshot storage adapters", () => {
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
     const storage = createSupabaseScreenshotStorage({
       url: "https://project.supabase.co/",
-      serviceRoleKey: "service-role-key-with-enough-length",
+      serviceRoleKey: legacyServiceRoleKey,
       bucket: "private-screenshots",
       fetch: request,
     });
@@ -64,12 +65,32 @@ describe("screenshot storage adapters", () => {
       method: "POST",
       body: png.data,
       headers: expect.objectContaining({
-        apikey: "service-role-key-with-enough-length",
-        authorization: "Bearer service-role-key-with-enough-length",
+        apikey: legacyServiceRoleKey,
+        authorization: `Bearer ${legacyServiceRoleKey}`,
         "content-type": "image/png",
         "x-upsert": "false",
       }),
     });
+  });
+
+  it("uses new Supabase secret keys only as an API key", async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(null, { status: 200 }));
+    const secretKey = "sb_secret_server-only-key-value";
+    const storage = createSupabaseScreenshotStorage({
+      url: "https://project.supabase.co",
+      serviceRoleKey: secretKey,
+      bucket: "private-screenshots",
+      fetch: request,
+    });
+    await storage.save(png);
+    expect(request.mock.calls[0][1]?.headers).toEqual(
+      expect.objectContaining({ apikey: secretKey }),
+    );
+    expect(request.mock.calls[0][1]?.headers).not.toHaveProperty(
+      "authorization",
+    );
   });
 
   it("rejects traversal before contacting Supabase", async () => {
@@ -90,14 +111,60 @@ describe("screenshot storage adapters", () => {
     const request = vi
       .fn<typeof fetch>()
       .mockRejectedValue(new Error("secret"));
+    const logDiagnostic = vi.fn();
     const storage = createSupabaseScreenshotStorage({
       url: "https://project.supabase.co",
       serviceRoleKey: "service-role-key-with-enough-length",
       bucket: "private-screenshots",
       fetch: request,
+      logDiagnostic,
     });
     await expect(storage.save(png)).rejects.toThrow(
       "SCREENSHOT_STORAGE_FAILED",
+    );
+    expect(logDiagnostic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 0,
+        code: "NETWORK_ERROR",
+        bucket: "private-screenshots",
+        path: expect.stringMatching(/^screenshots\/shot_.+\.png$/),
+      }),
+    );
+  });
+
+  it("logs safe diagnostics for a rejected Supabase upload", async () => {
+    const request = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json(
+        {
+          statusCode: "403",
+          error: "Unauthorized",
+          message: "Invalid API key: top-secret Bearer private-token",
+        },
+        { status: 403 },
+      ),
+    );
+    const logDiagnostic = vi.fn();
+    const storage = createSupabaseScreenshotStorage({
+      url: "https://project.supabase.co",
+      serviceRoleKey: "service-role-key-with-enough-length",
+      bucket: "private-screenshots",
+      fetch: request,
+      logDiagnostic,
+    });
+    await expect(storage.save(png)).rejects.toThrow(
+      "SCREENSHOT_STORAGE_FAILED",
+    );
+    const diagnostic = logDiagnostic.mock.calls[0][0];
+    expect(diagnostic).toMatchObject({
+      status: 403,
+      code: "403",
+      bucket: "private-screenshots",
+      path: expect.stringMatching(/^screenshots\/shot_.+\.png$/),
+    });
+    expect(JSON.stringify(diagnostic)).not.toContain("top-secret");
+    expect(JSON.stringify(diagnostic)).not.toContain("private-token");
+    expect(JSON.stringify(diagnostic)).not.toContain(
+      "service-role-key-with-enough-length",
     );
   });
 });

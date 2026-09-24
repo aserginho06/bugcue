@@ -15,10 +15,11 @@ const configSchema = z.object({
   DATABASE_URL: z.string().url().optional(),
   SUPABASE_URL: z
     .string()
+    .trim()
     .url()
     .transform((value) => value.replace(/\/+$/, ""))
     .optional(),
-  SUPABASE_SERVICE_ROLE_KEY: z.string().min(20).optional(),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().trim().min(20).optional(),
   SUPABASE_BUCKET: z
     .string()
     .trim()

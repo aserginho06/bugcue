@@ -17,11 +17,14 @@ describe("server configuration", () => {
       APP_ORIGIN: "https://app.example.com",
       DATABASE_URL: "postgresql://user:password@db.example.com:5432/app",
       SUPABASE_URL: "https://project.supabase.co/",
-      SUPABASE_SERVICE_ROLE_KEY: "service-role-key-with-enough-length",
+      SUPABASE_SERVICE_ROLE_KEY: " service-role-key-with-enough-length ",
       SUPABASE_BUCKET: " private-screenshots ",
     });
     expect(config.supabaseUrl).toBe("https://project.supabase.co");
     expect(config.supabaseBucket).toBe("private-screenshots");
+    expect(config.supabaseServiceRoleKey).toBe(
+      "service-role-key-with-enough-length",
+    );
     expect(() =>
       loadConfig({
         NODE_ENV: "production",
