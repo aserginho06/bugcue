@@ -25,6 +25,7 @@ import { decodeScreenshot } from "./screenshot.js";
 import type { ScreenshotStorage } from "./storage/adapter.js";
 import { createLocalScreenshotStorage } from "./storage/local.js";
 import { createSupabaseScreenshotStorage } from "./storage/supabase.js";
+import { startupLog } from "./startup-log.js";
 
 const sessionCookie = "bugcue_session";
 const priorities = ["Low", "Medium", "High", "Critical"] as const;
@@ -32,6 +33,8 @@ const statuses = ["New", "Investigating", "Fixed", "Closed"] as const;
 const languages = ["en", "pt"] as const;
 const positions = ["bottom-right", "bottom-left"] as const;
 const limits = { projects: 3, reports: 100, comments: 20 } as const;
+const dummyPasswordHash =
+  "$2b$12$J6h.9j0OzU86EerVG2FxYe3tUDs6e1Ui50WPhM9BveMntkOK6IqWO";
 
 const credentialsSchema = z.object({
   email: z.string().trim().email().max(254),
@@ -158,6 +161,12 @@ export async function buildServer(
   } = {},
 ) {
   const config = options.config ?? loadConfig();
+  const logStartup = (stage: string) => {
+    if (config.environment !== "test") {
+      startupLog(stage, { host: config.host, port: config.port });
+    }
+  };
+  logStartup("database-storage:initializing");
   const database =
     options.database ??
     (config.production
@@ -174,6 +183,7 @@ export async function buildServer(
           bucket: config.supabaseBucket!,
         })
       : createLocalScreenshotStorage(config.uploadDir));
+  logStartup("database-storage:ready");
   const app = Fastify({
     logger:
       config.environment === "test"
@@ -195,11 +205,7 @@ export async function buildServer(
           },
     bodyLimit: 1_500_000,
   });
-  const dummyPasswordHash = await bcrypt.hash(
-    "invalid-password",
-    config.bcryptRounds,
-  );
-
+  logStartup("plugins:registering");
   await app.register(cookie);
   await app.register(helmet, {
     contentSecurityPolicy: false,
@@ -212,6 +218,7 @@ export async function buildServer(
       wildcard: false,
     });
   }
+  logStartup("plugins:registered");
   app.addHook("onClose", async () => {
     if (!options.database) await database.close();
   });
