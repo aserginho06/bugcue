@@ -2,7 +2,7 @@ import "dotenv/config";
 import type { FastifyInstance } from "fastify";
 import { resolve } from "node:path";
 import { buildServer } from "./app.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, safeConfigIssues } from "./config.js";
 import { safeErrorName, startupLog } from "./startup-log.js";
 
 let app: FastifyInstance | undefined;
@@ -43,6 +43,9 @@ try {
   await app.listen({ port: config.port, host: config.host });
   startupLog("listen:ready", { host: config.host, port: config.port });
 } catch (error) {
-  startupLog("error:startup", { error: safeErrorName(error) });
+  startupLog("error:startup", {
+    error: safeErrorName(error),
+    configIssues: safeConfigIssues(error),
+  });
   await shutdown("shutdown:startup", 1);
 }

@@ -48,6 +48,30 @@ export type ServerConfig = {
   staticDir: string;
 };
 
+export type SafeConfigIssue = { field: string; message: string };
+
+export function safeConfigIssues(
+  error: unknown,
+): SafeConfigIssue[] | undefined {
+  if (!(error instanceof z.ZodError)) return undefined;
+  return error.issues.map((issue) => {
+    const field = issue.path.map(String).join(".") || "environment";
+    let message = "Invalid value.";
+    if (issue.code === "invalid_type") {
+      message = `Expected ${issue.expected}.`;
+    } else if (issue.code === "invalid_format") {
+      message = `Invalid ${issue.format} format.`;
+    } else if (issue.code === "too_small") {
+      message = "Value is below the allowed minimum.";
+    } else if (issue.code === "too_big") {
+      message = "Value exceeds the allowed maximum.";
+    } else if (issue.code === "invalid_value") {
+      message = "Value is not an allowed option.";
+    }
+    return { field, message };
+  });
+}
+
 export function loadConfig(
   environment: NodeJS.ProcessEnv = process.env,
 ): ServerConfig {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { loadConfig } from "../src/config.js";
+import { loadConfig, safeConfigIssues } from "../src/config.js";
 
 describe("server configuration", () => {
   it("rejects invalid environment values", () => {
@@ -35,5 +35,30 @@ describe("server configuration", () => {
         SUPABASE_BUCKET: "invalid/bucket",
       }),
     ).toThrow();
+  });
+
+  it("reports invalid fields without exposing their values", () => {
+    let failure: unknown;
+    try {
+      loadConfig({
+        API_PORT: "70000-secret-port",
+        APP_ORIGIN: "https://secret.example invalid",
+        SUPABASE_BUCKET: "secret/bucket",
+      });
+    } catch (error) {
+      failure = error;
+    }
+    const issues = safeConfigIssues(failure);
+    expect(issues?.map((issue) => issue.field)).toEqual([
+      "API_PORT",
+      "APP_ORIGIN",
+      "SUPABASE_BUCKET",
+    ]);
+    expect(issues?.every((issue) => issue.message.length > 0)).toBe(true);
+    const output = JSON.stringify(issues);
+    expect(output).not.toContain("70000-secret-port");
+    expect(output).not.toContain("secret.example");
+    expect(output).not.toContain("secret/bucket");
+    expect(safeConfigIssues(new Error("DATABASE_URL=secret"))).toBeUndefined();
   });
 });
