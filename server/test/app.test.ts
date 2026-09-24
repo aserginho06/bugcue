@@ -11,9 +11,17 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildServer } from "../src/app.js";
 import { createDatabase, type DatabaseContext } from "../src/db/client.js";
 import { runMigrations } from "../src/db/migrations.js";
-import { comments, reports, screenshots, sessions } from "../src/db/schema.js";
+import {
+  comments,
+  projects,
+  reports,
+  screenshots,
+  sessions,
+  users,
+} from "../src/db/schema.js";
 import { createId } from "../src/security.js";
 import { createLocalScreenshotStorage } from "../src/storage/local.js";
+import { ensureDemoProject } from "../src/demo.js";
 
 const appOrigin = "http://dashboard.test";
 const widgetOrigin = "https://client.example";
@@ -528,6 +536,23 @@ describe("BugCue server", () => {
     expect(response.json()).toEqual({ status: "ok" });
     expect(response.headers["x-content-type-options"]).toBe("nosniff");
     expect(response.body).not.toContain("database");
+  });
+
+  it("bootstraps the same-origin demo project idempotently", async () => {
+    await ensureDemoProject(database, appOrigin);
+    await ensureDemoProject(database, appOrigin);
+    const demoUsers = (await database.db.select().from(users)).filter(
+      (user) => user.id === "usr_bugcue_demo",
+    );
+    const demoProjects = (await database.db.select().from(projects)).filter(
+      (project) => project.publicKey === "pk_demo_bugcue",
+    );
+    expect(demoUsers).toHaveLength(1);
+    expect(demoProjects).toHaveLength(1);
+    expect(demoProjects[0]).toMatchObject({
+      active: true,
+      url: `${appOrigin}/demo`,
+    });
   });
 
   it("serves frontend, widget and SPA fallback without swallowing API 404s", async () => {

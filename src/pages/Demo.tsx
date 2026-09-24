@@ -9,8 +9,22 @@ import { Link, useLocation } from "react-router-dom";
 import Widget from "../components/Widget";
 import { Logo } from "../components/UI";
 import { useData } from "../data/DataContext";
+import type { Project } from "../types";
 export default function Demo() {
   const inside = useLocation().pathname.startsWith("/app/");
+  const publicDemoProject: Project = {
+    id: "prj_bugcue_demo",
+    name: "BugCue Interactive Demo",
+    url: `${location.origin}/demo`,
+    publicKey: "pk_demo_bugcue",
+    language: "en",
+    position: "bottom-right",
+    color: "#7c5cff",
+    collectConsole: true,
+    collectNetwork: true,
+    active: true,
+    createdAt: "",
+  };
   return (
     <div className={inside ? "embedded-demo" : "demo-page"}>
       {!inside && (
@@ -26,7 +40,7 @@ export default function Demo() {
       <div className="demo-banner">
         <AlertCircle />
         This is a safe demo storefront. Click <b>Report a problem</b> to create
-        a real local report.
+        a test report.
       </div>
       <div className="store">
         <nav>
@@ -95,6 +109,7 @@ export default function Demo() {
         </div>
       )}
       {inside && <DashboardWidget />}
+      {!inside && <Widget project={publicDemoProject} demoMode />}
     </div>
   );
 }

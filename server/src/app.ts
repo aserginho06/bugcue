@@ -12,6 +12,7 @@ import type { DatabaseAdapter, ProjectRow, UserRow } from "./db/adapter.js";
 import { createDatabase } from "./db/client.js";
 import { runMigrations } from "./db/migrations.js";
 import { createPostgresDatabase } from "./db/postgres.js";
+import { ensureDemoProject } from "./demo.js";
 import {
   createId,
   createPublicKey,
@@ -183,6 +184,9 @@ export async function buildServer(
           bucket: config.supabaseBucket!,
         })
       : createLocalScreenshotStorage(config.uploadDir));
+  if (config.environment !== "test") {
+    await ensureDemoProject(database, config.appOrigin);
+  }
   logStartup("database-storage:ready");
   const app = Fastify({
     logger:

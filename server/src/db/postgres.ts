@@ -79,6 +79,26 @@ export function createPostgresDatabase(databaseUrl: string): DatabaseAdapter {
     async insertProject(project) {
       await db.insert(projects).values(project);
     },
+    async ensureDemoProject(user, project) {
+      await db.transaction(async (tx) => {
+        await tx.insert(users).values(user).onConflictDoNothing();
+        await tx
+          .insert(projects)
+          .values(project)
+          .onConflictDoUpdate({
+            target: projects.publicKey,
+            set: {
+              url: project.url,
+              active: true,
+              language: project.language,
+              position: project.position,
+              color: project.color,
+              collectConsole: project.collectConsole,
+              collectNetwork: project.collectNetwork,
+            },
+          });
+      });
+    },
     async updateProject(id, ownerId, changes) {
       await db
         .update(projects)

@@ -32,6 +32,7 @@ export interface DatabaseAdapter {
   ): Promise<ProjectRow | undefined>;
   findProjectByKey(publicKey: string): Promise<ProjectRow | undefined>;
   insertProject(project: ProjectInsert): Promise<void>;
+  ensureDemoProject(user: UserRow, project: ProjectInsert): Promise<void>;
   updateProject(
     id: string,
     ownerId: string,

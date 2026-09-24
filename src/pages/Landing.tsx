@@ -24,7 +24,7 @@ export default function Landing() {
         </Link>
         <nav>
           <a href="#features">Features</a>
-          <a href="#demo">Demo</a>
+          <Link to="/demo">Demo</Link>
           <a href="#pricing">Pricing</a>
         </nav>
         <Link className="small-btn" to="/app">
@@ -146,7 +146,7 @@ export default function Landing() {
             </div>
           </div>
         </section>
-        <section id="demo" className="section dashboard-show">
+        <section id="showcase" className="section dashboard-show">
           <div className="section-intro">
             <span className="eyebrow">ONE CALM INBOX</span>
             <h2>Every report. Full context. Zero chaos.</h2>

@@ -95,7 +95,7 @@ const startApi = () =>
         APP_ORIGIN: appUrl,
         DATABASE_PATH: join(smokeDirectory, "smoke.sqlite"),
         UPLOAD_DIR: join(smokeDirectory, "uploads"),
-        NODE_ENV: "test",
+        NODE_ENV: "development",
       },
     },
   );
@@ -136,6 +136,22 @@ try {
   await page.route("https://fonts.gstatic.com/**", (route) =>
     route.fulfill({ status: 200, body: "" }),
   );
+  await page.goto(appUrl);
+  await page
+    .locator("header")
+    .getByRole("link", { name: "Demo", exact: true })
+    .click();
+  await page.waitForURL(`${appUrl}/demo`);
+  await page.getByRole("button", { name: "Report a problem" }).waitFor();
+  await page.getByRole("button", { name: "Report a problem" }).click();
+  await page.getByLabel("Short title").fill("Public demo smoke report");
+  await page
+    .getByLabel("What happened?")
+    .fill("The production demo widget accepted this test report.");
+  await page.getByLabel("Include a screenshot").uncheck();
+  await page.getByRole("button", { name: "Send report" }).click();
+  await page.getByText("Report sent. Thank you!").waitFor();
+
   await page.goto(`${appUrl}/app`);
   await page.waitForURL(`${appUrl}/login`);
   await page.goto(`${appUrl}/register`);
@@ -229,6 +245,13 @@ try {
       "restarted Vite preview",
     ),
   ]);
+  const persistedDemo = await fetch(
+    `${apiUrl}/api/public/projects/pk_demo_bugcue`,
+    { headers: { Origin: appUrl } },
+  );
+  if (!persistedDemo.ok) {
+    throw new Error("Demo project did not persist after the API restart");
+  }
   await page.reload({ waitUntil: "networkidle" });
   await page.getByText("Persisted smoke comment").waitFor();
   await page.getByRole("img", { name: "Page captured with report" }).waitFor();
@@ -250,7 +273,7 @@ try {
   await page.goto(`${appUrl}/app/reports`);
   await page.waitForURL(`${appUrl}/login`);
   console.log(
-    "Smoke test passed: auth, project, external widget, persisted screenshot/report/comment/status/priority after API and frontend restart, logout and protected access.",
+    "Smoke test passed: landing demo CTA, public demo report and project persistence after restart; auth, external widget, report workflow, logout and protected access.",
   );
 } finally {
   await browser?.close();

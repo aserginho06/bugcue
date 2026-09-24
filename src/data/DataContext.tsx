@@ -1,4 +1,11 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { api, type ProjectInput } from "../api";
 import type { Priority, Project, Report, Status } from "../types";
 
@@ -11,7 +18,10 @@ type DataValue = {
   createProject: (input: ProjectInput) => Promise<Project>;
   updateProject: (id: string, input: Partial<ProjectInput>) => Promise<Project>;
   deleteProject: (id: string) => Promise<void>;
-  updateReport: (id: string, input: { status?: Status; priority?: Priority }) => Promise<Report>;
+  updateReport: (
+    id: string,
+    input: { status?: Status; priority?: Priority },
+  ) => Promise<Report>;
   deleteReport: (id: string) => Promise<void>;
 };
 
@@ -38,7 +48,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       setProjects(projectData.projects);
       setReports(reportData.reports.map(normalizeReport));
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Unable to load data.");
+      setError(
+        failure instanceof Error ? failure.message : "Unable to load data.",
+      );
     } finally {
       setLoading(false);
     }
@@ -70,13 +82,17 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       deleteProject: async (id) => {
         await api.projects.remove(id);
         setProjects((current) => current.filter((item) => item.id !== id));
-        setReports((current) => current.filter((item) => item.projectId !== id));
+        setReports((current) =>
+          current.filter((item) => item.projectId !== id),
+        );
       },
       updateReport: async (id, input) => {
         const { report } = await api.reports.update(id, input);
         const normalized = normalizeReport(report);
         setReports((current) =>
-          current.map((item) => (item.id === id ? { ...item, ...normalized } : item)),
+          current.map((item) =>
+            item.id === id ? { ...item, ...normalized } : item,
+          ),
         );
         return normalized;
       },

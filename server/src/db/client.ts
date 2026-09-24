@@ -87,6 +87,26 @@ export function createDatabase(path: string) {
     async insertProject(project) {
       await db.insert(projects).values(project);
     },
+    async ensureDemoProject(user, project) {
+      db.transaction(() => {
+        db.insert(users).values(user).onConflictDoNothing().run();
+        db.insert(projects)
+          .values(project)
+          .onConflictDoUpdate({
+            target: projects.publicKey,
+            set: {
+              url: project.url,
+              active: true,
+              language: project.language,
+              position: project.position,
+              color: project.color,
+              collectConsole: project.collectConsole,
+              collectNetwork: project.collectNetwork,
+            },
+          })
+          .run();
+      });
+    },
     async updateProject(id, ownerId, changes) {
       await db
         .update(projects)
