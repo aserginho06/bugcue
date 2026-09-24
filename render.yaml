@@ -3,6 +3,7 @@ services:
     name: bugcue
     runtime: docker
     plan: free
+    dockerCommand: npm run server:start
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV

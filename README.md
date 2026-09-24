@@ -19,7 +19,7 @@ The dashboard defaults to `http://localhost:5173`; the API defaults to `http://1
 
 1. Create a Supabase project and copy its PostgreSQL connection string. Use the pooler connection suitable for a persistent server and require TLS.
 2. In Storage, create the bucket named by `SUPABASE_BUCKET` and keep it private. Do not add a public read policy.
-3. Apply `server/drizzle-postgres/0000_initial.sql` with `npm run db:migrate` using the production variables. The migration mirrors the SQLite tables, indexes, ownership fields, and cascades.
+3. Apply `server/drizzle-postgres/0000_initial.sql` once with `npm run db:migrate:prod` using the production variables. The migration is idempotent and mirrors the SQLite tables, indexes, ownership fields, and cascades.
 4. Keep `SUPABASE_SERVICE_ROLE_KEY` server-only. Never prefix it with `VITE_` or place it in Render build arguments.
 
 ## Render deployment
@@ -32,7 +32,7 @@ Create a Blueprint from `render.yaml`. Set these secret/environment values in Re
 - `SUPABASE_SERVICE_ROLE_KEY`: the service-role key;
 - `SUPABASE_BUCKET`: the private bucket name.
 
-The Docker image builds the frontend, widget, and API. At startup it applies the idempotent initial PostgreSQL migration and starts Fastify on Render's `PORT`. Production frontend requests default to the same origin, so `VITE_API_URL` is unnecessary. `/health` returns only `{"status":"ok"}`.
+The Docker image builds the frontend, widget, and API. Run the migration separately, then use `npm run server:start` as the Render Docker Command so Fastify can bind to Render's `PORT` immediately. Production frontend requests default to the same origin, so `VITE_API_URL` is unnecessary. `/health` returns only `{"status":"ok"}`.
 
 ## Local backup and restore
 

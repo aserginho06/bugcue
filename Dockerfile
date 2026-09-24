@@ -23,4 +23,4 @@ COPY --from=build --chown=node:node /app/server/drizzle-postgres ./server/drizzl
 COPY --from=build --chown=node:node /app/dist ./dist
 USER node
 EXPOSE 3001
-CMD ["npm", "run", "server:prod"]
+CMD ["npm", "run", "server:start"]
