@@ -13,7 +13,11 @@ import { createDatabase } from "./db/client.js";
 import { runMigrations } from "./db/migrations.js";
 import { createPostgresDatabase } from "./db/postgres.js";
 import { ensureDemoProject } from "./demo.js";
-import { createEmailSender, type EmailSender } from "./email.js";
+import {
+  createEmailSender,
+  emailDeliveryDiagnostic,
+  type EmailSender,
+} from "./email.js";
 import {
   createConfirmationCode,
   createId,
@@ -369,9 +373,16 @@ export async function buildServer(
               usedAt: null,
               createdAt: now,
             });
-          } catch {
+            app.log.info(
+              { event: "recovery-email-sent", provider: "resend" },
+              "Recovery email sent.",
+            );
+          } catch (error) {
             app.log.error(
-              { event: "recovery-email-failed" },
+              {
+                event: "recovery-email-failed",
+                ...emailDeliveryDiagnostic(error),
+              },
               "Email delivery failed.",
             );
           }
