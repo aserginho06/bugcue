@@ -5,6 +5,7 @@ import fastifyStatic from "@fastify/static";
 import bcrypt from "bcryptjs";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { existsSync } from "node:fs";
+import { basename } from "node:path";
 import { ZodError, z } from "zod";
 import type { ServerConfig } from "./config.js";
 import { loadConfig } from "./config.js";
@@ -243,6 +244,15 @@ export async function buildServer(
     await app.register(fastifyStatic, {
       root: config.staticDir,
       wildcard: false,
+      setHeaders(response, filePath) {
+        if (basename(filePath) === "widget.js") {
+          response.header("Cross-Origin-Resource-Policy", "cross-origin");
+          response.header(
+            "Content-Type",
+            "application/javascript; charset=utf-8",
+          );
+        }
+      },
     });
   }
   logStartup("plugins:registered");

@@ -789,8 +789,19 @@ describe("BugCue server", () => {
     expect((await cloud.app.inject({ url: "/" })).body).toContain(
       "BugCue cloud",
     );
-    expect((await cloud.app.inject({ url: "/widget.js" })).body).toContain(
-      "cloudWidget",
+    const widgetResponse = await cloud.app.inject({ url: "/widget.js" });
+    expect(widgetResponse.statusCode).toBe(200);
+    expect(widgetResponse.body).toContain("cloudWidget");
+    expect(widgetResponse.headers["content-type"]).toMatch(
+      /^application\/javascript(?:;|$)/,
+    );
+    expect(widgetResponse.headers["cross-origin-resource-policy"]).toBe(
+      "cross-origin",
+    );
+    expect(widgetResponse.headers["x-content-type-options"]).toBe("nosniff");
+    const privateResponse = await cloud.app.inject({ url: "/api/auth/me" });
+    expect(privateResponse.headers["cross-origin-resource-policy"]).toBe(
+      "same-site",
     );
     expect((await cloud.app.inject({ url: "/app/reports" })).body).toContain(
       "BugCue cloud",
