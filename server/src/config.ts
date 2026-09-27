@@ -25,6 +25,8 @@ const configSchema = z.object({
     .trim()
     .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
     .optional(),
+  RESEND_API_KEY: z.string().trim().min(10).optional(),
+  EMAIL_FROM: z.string().trim().min(3).regex(/@/).optional(),
   NODE_ENV: z
     .enum(["development", "test", "production"])
     .default("development"),
@@ -45,6 +47,8 @@ export type ServerConfig = {
   supabaseUrl?: string;
   supabaseServiceRoleKey?: string;
   supabaseBucket?: string;
+  resendApiKey?: string;
+  emailFrom?: string;
   staticDir: string;
 };
 
@@ -83,6 +87,8 @@ export function loadConfig(
       "SUPABASE_URL",
       "SUPABASE_SERVICE_ROLE_KEY",
       "SUPABASE_BUCKET",
+      "RESEND_API_KEY",
+      "EMAIL_FROM",
     ] as const) {
       if (!environment[name]) {
         throw new Error(`${name} is required in production.`);
@@ -109,6 +115,8 @@ export function loadConfig(
     supabaseUrl: value.SUPABASE_URL,
     supabaseServiceRoleKey: value.SUPABASE_SERVICE_ROLE_KEY,
     supabaseBucket: value.SUPABASE_BUCKET,
+    resendApiKey: value.RESEND_API_KEY,
+    emailFrom: value.EMAIL_FROM,
     staticDir: resolve("dist"),
   };
 }

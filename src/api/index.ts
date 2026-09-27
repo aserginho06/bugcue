@@ -46,6 +46,28 @@ export const api = {
         body: JSON.stringify(input),
       }),
     logout: () => apiRequest<void>("/api/auth/logout", { method: "POST" }),
+    requestRecovery: (email: string) =>
+      apiRequest<{ message: string }>("/api/auth/recovery/request", {
+        method: "POST",
+        body: JSON.stringify({ email }),
+      }),
+    resetPassword: (input: { email: string; code: string; password: string }) =>
+      apiRequest<{ message: string }>("/api/auth/recovery/reset", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+  },
+  account: {
+    requestVerification: () =>
+      apiRequest<{ message: string }>(
+        "/api/account/email-verification/request",
+        { method: "POST" },
+      ),
+    confirmVerification: (code: string) =>
+      apiRequest<{ user: User }>("/api/account/email-verification/confirm", {
+        method: "POST",
+        body: JSON.stringify({ code }),
+      }),
   },
   projects: {
     list: () => apiRequest<{ projects: Project[] }>("/api/projects"),

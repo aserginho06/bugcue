@@ -10,6 +10,7 @@ type AuthValue = {
   login: (email: string, password: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
+  refresh: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthValue | undefined>(undefined);
@@ -52,6 +53,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout: async () => {
         await api.auth.logout();
         setUser(undefined);
+      },
+      refresh: async () => {
+        const response = await api.auth.me();
+        setUser(response.user);
       },
     }),
     [error, loading, user],

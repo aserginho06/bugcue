@@ -1,17 +1,10 @@
 import { useState } from "react";
-import {
-  Check,
-  Clipboard,
-  MoreHorizontal,
-  Plus,
-  Power,
-  Trash2,
-} from "lucide-react";
+import { Code2, MoreHorizontal, Plus, Power, Trash2 } from "lucide-react";
+import { Link } from "react-router-dom";
 import { Empty, Modal, PageHead } from "../components/UI";
 import type { Project } from "../types";
 import { useLocale } from "../i18n";
 import { useData } from "../data/DataContext";
-import { API_URL } from "../api/client";
 export default function Projects() {
   const { dashboard } = useLocale();
   const {
@@ -23,7 +16,6 @@ export default function Projects() {
     deleteProject,
   } = useData();
   const [editing, setEditing] = useState<Project | null | undefined>(undefined);
-  const [copied, setCopied] = useState("");
   const [error, setError] = useState<string>();
   const save = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -72,13 +64,6 @@ export default function Projects() {
         );
       }
     }
-  };
-  const copy = async (p: Project) => {
-    await navigator.clipboard.writeText(
-      `<script\n  src="${location.origin}/widget.js"\n  data-project="${p.publicKey}"\n  data-api-base="${API_URL}">\n</script>`,
-    );
-    setCopied(p.id);
-    setTimeout(() => setCopied(""), 1600);
   };
   if (loading) return <div className="page">Loading projects...</div>;
   return (
@@ -138,10 +123,10 @@ export default function Projects() {
               </div>
               <code>{p.publicKey}</code>
               <div className="card-actions">
-                <button type="button" className="ghost" onClick={() => copy(p)}>
-                  {copied === p.id ? <Check /> : <Clipboard />}
-                  {copied === p.id ? "Copied" : "Install code"}
-                </button>
+                <Link className="ghost" to={`/app/projects/${p.id}/install`}>
+                  <Code2 />
+                  Install
+                </Link>
                 <button
                   type="button"
                   className="icon-btn"

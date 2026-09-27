@@ -19,6 +19,8 @@ describe("server configuration", () => {
       SUPABASE_URL: "https://project.supabase.co/",
       SUPABASE_SERVICE_ROLE_KEY: " service-role-key-with-enough-length ",
       SUPABASE_BUCKET: " private-screenshots ",
+      RESEND_API_KEY: "re_test_key_123456789",
+      EMAIL_FROM: "BugCue <account@example.com>",
     });
     expect(config.supabaseUrl).toBe("https://project.supabase.co");
     expect(config.supabaseBucket).toBe("private-screenshots");
@@ -33,6 +35,8 @@ describe("server configuration", () => {
         SUPABASE_URL: "https://project.supabase.co",
         SUPABASE_SERVICE_ROLE_KEY: "service-role-key-with-enough-length",
         SUPABASE_BUCKET: "invalid/bucket",
+        RESEND_API_KEY: "re_test_key_123456789",
+        EMAIL_FROM: "account@example.com",
       }),
     ).toThrow();
   });

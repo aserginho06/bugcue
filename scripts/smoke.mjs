@@ -17,6 +17,14 @@ const apiUrl = `http://${host}:${apiPort}`;
 const externalUrl = `http://${host}:${externalPort}`;
 const foreignUrl = `http://${host}:${foreignPort}`;
 
+function externalDemoUrl(origin, project) {
+  const url = new URL("/external-demo.html", origin);
+  url.searchParams.set("project", project);
+  url.searchParams.set("widget", `${appUrl}/widget.js`);
+  url.searchParams.set("api", apiUrl);
+  return url.toString();
+}
+
 async function startStaticDemo(port) {
   const html = await readFile("public/external-demo.html");
   const server = createServer((_request, response) => {
@@ -213,6 +221,17 @@ try {
   const publicKey = (await projectCard.locator("code").textContent())?.trim();
   if (!publicKey)
     throw new Error("Created project did not expose its public key");
+  await projectCard.getByRole("link", { name: "Install" }).click();
+  await page.waitForURL(/\/app\/projects\/[^/]+\/install$/);
+  await page.getByText(`${externalUrl}`).waitFor();
+  const installCode = await page.locator(".install-code").textContent();
+  if (
+    !installCode?.includes(`${appUrl}/widget.js`) ||
+    !installCode.includes(publicKey)
+  ) {
+    throw new Error("Installation snippet has the wrong widget URL or key");
+  }
+  await page.locator("main").getByRole("link", { name: "Projects" }).click();
 
   await page.getByRole("button", { name: "New project" }).click();
   await page.getByLabel("Project name").fill("BugCue Dashboard");
@@ -253,38 +272,50 @@ try {
   }
 
   const foreignPage = await browser.newPage();
-  await foreignPage.goto(
-    `${foreignUrl}/external-demo.html?project=${publicKey}`,
-    { waitUntil: "networkidle" },
-  );
-  await foreignPage.locator("bugcue-widget").waitFor({ state: "attached" });
-  await foreignPage.getByRole("alert").waitFor();
-  await foreignPage.close();
-
-  await page.goto(`${externalUrl}/external-demo.html?project=${publicKey}`, {
+  await foreignPage.goto(externalDemoUrl(foreignUrl, publicKey), {
     waitUntil: "networkidle",
   });
-  const widget = page.locator("bugcue-widget");
+  await foreignPage.locator("bugcue-widget").waitFor({ state: "attached" });
+  await foreignPage.getByText("This origin is not allowed.").waitFor();
+  await foreignPage.close();
+
+  const invalidPage = await browser.newPage();
+  await invalidPage.goto(externalDemoUrl(externalUrl, "pk_invalid"), {
+    waitUntil: "networkidle",
+  });
+  await invalidPage.getByText("Invalid project key.").waitFor();
+  await invalidPage.close();
+
+  const externalPage = await browser.newPage();
+  await externalPage.goto(externalDemoUrl(externalUrl, publicKey), {
+    waitUntil: "networkidle",
+  });
+  const widget = externalPage.locator("bugcue-widget");
   await widget.waitFor({ state: "attached" });
   if (!(await widget.evaluate((element) => Boolean(element.shadowRoot)))) {
     throw new Error("External widget did not mount in Shadow DOM");
   }
-  await page.getByRole("button", { name: "Report a problem" }).click();
-  await page.getByLabel("Short title").fill("Backend smoke report");
-  await page
+  await externalPage.getByRole("button", { name: "Report a problem" }).click();
+  await externalPage.getByLabel("Short title").fill("Backend smoke report");
+  await externalPage
     .getByLabel("What happened?")
     .fill("The external widget reached the real API.");
-  await page.getByRole("button", { name: "Capture visible page" }).click();
-  await page.locator(".preview").waitFor();
-  await page.getByRole("button", { name: "Send report" }).click();
-  await page.getByText("Report sent. Thank you!").waitFor();
+  await externalPage
+    .getByRole("button", { name: "Capture visible page" })
+    .click();
+  await externalPage.locator(".preview").waitFor();
+  await externalPage.getByRole("button", { name: "Send report" }).click();
+  await externalPage.getByText("Report sent. Thank you!").waitFor();
+  await externalPage.close();
 
-  await page.goto(`${appUrl}/app/reports`);
+  await page.bringToFront();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.getByText("Backend smoke report").waitFor();
   await Promise.all([
     page.waitForURL(/\/app\/reports\/rep_/),
     page.getByText("Backend smoke report").click(),
   ]);
+  await page.getByText("Reported on External Smoke Project").waitFor();
   await page.getByRole("img", { name: "Page captured with report" }).waitFor();
   await page.getByLabel("Add internal comment").fill("Persisted smoke comment");
   await page.getByRole("button", { name: "Add comment" }).click();

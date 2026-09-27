@@ -11,6 +11,7 @@ import { Badge, PageHead } from "../components/UI";
 import { useLocale } from "../i18n";
 import { useData } from "../data/DataContext";
 import { useAuth } from "../auth/AuthContext";
+import { activeReports } from "../services/reportStats";
 export default function Overview() {
   const { dashboard } = useLocale();
   const { user } = useAuth();
@@ -22,6 +23,7 @@ export default function Overview() {
         {error}
       </div>
     );
+  const openReports = activeReports(reports);
   const stats = [
     [dashboard.projectCount, projects.length, FolderKanban, "violet"],
     [
@@ -100,7 +102,10 @@ export default function Overview() {
                   })}
                 </p>
               </div>
-              <Badge value={r.priority} />
+              <span className="activity-badges">
+                <Badge value={r.status} />
+                <Badge value={r.priority} />
+              </span>
             </Link>
           ))}
         </section>
@@ -113,9 +118,7 @@ export default function Overview() {
           </div>
           <div className="priority-bars">
             {priorities.map((p) => {
-              const n = reports.filter(
-                (r) => r.priority === p && r.status !== "Closed",
-              ).length;
+              const n = openReports.filter((r) => r.priority === p).length;
               return (
                 <div key={p}>
                   <div>
@@ -129,7 +132,9 @@ export default function Overview() {
                     <em
                       className={`fill-${p.toLowerCase()}`}
                       style={{
-                        width: `${Math.max(8, (n / reports.length) * 100)}%`,
+                        width: openReports.length
+                          ? `${Math.max(8, (n / openReports.length) * 100)}%`
+                          : "0%",
                       }}
                     />
                   </i>

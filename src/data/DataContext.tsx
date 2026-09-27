@@ -60,6 +60,19 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     void Promise.resolve().then(refresh);
   }, [refresh]);
 
+  useEffect(() => {
+    const refreshOnFocus = () => void refresh();
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    window.addEventListener("focus", refreshOnFocus);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => {
+      window.removeEventListener("focus", refreshOnFocus);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+    };
+  }, [refresh]);
+
   const value = useMemo<DataValue>(
     () => ({
       projects,

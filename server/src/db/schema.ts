@@ -13,9 +13,33 @@ export const users = sqliteTable(
     name: text("name").notNull(),
     email: text("email").notNull(),
     passwordHash: text("password_hash").notNull(),
+    emailVerifiedAt: integer("email_verified_at", {
+      mode: "timestamp_ms",
+    }),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
   },
   (table) => [uniqueIndex("users_email_unique").on(table.email)],
+);
+
+export const accountCodes = sqliteTable(
+  "account_codes",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    purpose: text("purpose", {
+      enum: ["recovery", "verification"],
+    }).notNull(),
+    codeHash: text("code_hash").notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    usedAt: integer("used_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (table) => [
+    index("account_codes_user_purpose_idx").on(table.userId, table.purpose),
+  ],
 );
 
 export const sessions = sqliteTable(
@@ -127,6 +151,7 @@ export const screenshots = sqliteTable(
 
 export const schema = {
   users,
+  accountCodes,
   sessions,
   projects,
   reports,

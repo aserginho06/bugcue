@@ -48,11 +48,24 @@
       <p data-bugcue-private>Private client reference: SECRET-123</p>
     </main>
     <script>
-      const project = new URLSearchParams(location.search).get("project");
+      const parameters = new URLSearchParams(location.search);
+      const project = parameters.get("project");
+      const widgetUrl = parameters.get("widget");
+      const apiBase = parameters.get("api");
       const widget = document.createElement("script");
-      widget.src = "http://127.0.0.1:4178/widget.js";
+      widget.src = widgetUrl
+        ? new URL(widgetUrl).toString()
+        : new URL("/widget.js", location.origin).toString();
       widget.dataset.project = project ?? "";
-      widget.dataset.apiBase = "http://127.0.0.1:3001";
+      widget.dataset.apiBase = apiBase
+        ? new URL(apiBase).origin
+        : location.origin;
+      widget.onerror = () => {
+        const error = document.createElement("p");
+        error.setAttribute("role", "alert");
+        error.textContent = "BugCue could not load. Check the widget URL.";
+        document.querySelector("main")?.append(error);
+      };
       document.body.append(widget);
     </script>
   </body>

@@ -2,7 +2,7 @@ import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { drizzle } from "drizzle-orm/better-sqlite3";
-import { and, count, desc, eq, gt } from "drizzle-orm";
+import { and, count, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import type {
   DatabaseAdapter,
   ReportInsert,
@@ -10,6 +10,7 @@ import type {
 } from "./adapter.js";
 import { schema } from "./schema.js";
 import {
+  accountCodes,
   comments,
   projects,
   reports,
@@ -50,6 +51,76 @@ export function createDatabase(path: string) {
     },
     async deleteSession(tokenHash) {
       await db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
+    },
+    async deleteUserSessions(userId) {
+      await db.delete(sessions).where(eq(sessions.userId, userId));
+    },
+    async insertAccountCode(code) {
+      await db.insert(accountCodes).values(code);
+    },
+    async latestAccountCode(userId, purpose) {
+      return (
+        await db
+          .select()
+          .from(accountCodes)
+          .where(
+            and(
+              eq(accountCodes.userId, userId),
+              eq(accountCodes.purpose, purpose),
+            ),
+          )
+          .orderBy(desc(accountCodes.createdAt))
+          .limit(1)
+      )[0];
+    },
+    async incrementCodeAttempts(id) {
+      await db
+        .update(accountCodes)
+        .set({ attempts: sql`${accountCodes.attempts} + 1` })
+        .where(and(eq(accountCodes.id, id), isNull(accountCodes.usedAt)));
+    },
+    async consumeRecoveryCode(id, userId, passwordHash, usedAt) {
+      return db.transaction(() => {
+        const consumed = db
+          .update(accountCodes)
+          .set({ usedAt })
+          .where(
+            and(
+              eq(accountCodes.id, id),
+              eq(accountCodes.userId, userId),
+              isNull(accountCodes.usedAt),
+            ),
+          )
+          .run();
+        if (consumed.changes !== 1) return false;
+        db.update(users)
+          .set({ passwordHash })
+          .where(eq(users.id, userId))
+          .run();
+        db.delete(sessions).where(eq(sessions.userId, userId)).run();
+        return true;
+      });
+    },
+    async verifyEmail(id, userId, verifiedAt) {
+      return db.transaction(() => {
+        const consumed = db
+          .update(accountCodes)
+          .set({ usedAt: verifiedAt })
+          .where(
+            and(
+              eq(accountCodes.id, id),
+              eq(accountCodes.userId, userId),
+              isNull(accountCodes.usedAt),
+            ),
+          )
+          .run();
+        if (consumed.changes !== 1) return false;
+        db.update(users)
+          .set({ emailVerifiedAt: verifiedAt })
+          .where(eq(users.id, userId))
+          .run();
+        return true;
+      });
     },
     async listProjects(ownerId) {
       return db

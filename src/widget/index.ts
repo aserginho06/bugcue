@@ -146,7 +146,20 @@ async function fetchProject(apiBase: string, publicKey: string) {
   const response = await fetch(
     `${apiBase}/api/public/projects/${encodeURIComponent(publicKey)}`,
   );
-  if (!response.ok) throw new Error("Project configuration was not found.");
+  if (!response.ok) {
+    const payload = (await response.json().catch(() => undefined)) as
+      { error?: unknown } | undefined;
+    const apiError =
+      typeof payload?.error === "string" ? payload.error.toLowerCase() : "";
+    if (response.status === 404) throw new Error("Invalid project key.");
+    if (response.status === 403 && apiError.includes("paused")) {
+      throw new Error("This project is paused.");
+    }
+    if (response.status === 403 && apiError.includes("origin")) {
+      throw new Error("This origin is not allowed.");
+    }
+    throw new Error("Project configuration could not be loaded.");
+  }
   return validateProject(await response.json(), publicKey);
 }
 

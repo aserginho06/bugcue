@@ -14,6 +14,7 @@ export async function ensureDemoProject(
       email: "demo@internal.invalid",
       passwordHash:
         "$2b$12$0FH395xY8zVvk9Px0dHLZ.ZIA6QjsfxEj23o3DFBcC/7koRljnGcq",
+      emailVerifiedAt: null,
       createdAt,
     },
     {

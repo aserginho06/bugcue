@@ -14,8 +14,30 @@ export const users = pgTable("users", {
   name: text("name").notNull(),
   email: text("email").notNull().unique(),
   passwordHash: text("password_hash").notNull(),
+  emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
 });
+
+export const accountCodes = pgTable(
+  "account_codes",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    purpose: text("purpose", {
+      enum: ["recovery", "verification"],
+    }).notNull(),
+    codeHash: text("code_hash").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index("account_codes_user_purpose_idx").on(table.userId, table.purpose),
+  ],
+);
 
 export const sessions = pgTable(
   "sessions",
@@ -122,6 +144,7 @@ export const screenshots = pgTable(
 
 export const schema = {
   users,
+  accountCodes,
   sessions,
   projects,
   reports,

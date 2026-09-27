@@ -1,4 +1,5 @@
 import type {
+  accountCodes,
   comments,
   projects,
   reports,
@@ -8,6 +9,8 @@ import type {
 } from "./schema.js";
 
 export type UserRow = typeof users.$inferSelect;
+export type AccountCodeRow = typeof accountCodes.$inferSelect;
+export type AccountCodeInsert = typeof accountCodes.$inferInsert;
 export type SessionRow = typeof sessions.$inferInsert;
 export type ProjectRow = typeof projects.$inferSelect;
 export type ProjectInsert = typeof projects.$inferInsert;
@@ -24,6 +27,20 @@ export interface DatabaseAdapter {
   findSessionUser(tokenHash: string, now: Date): Promise<UserRow | undefined>;
   insertSession(session: SessionRow): Promise<void>;
   deleteSession(tokenHash: string): Promise<void>;
+  deleteUserSessions(userId: string): Promise<void>;
+  insertAccountCode(code: AccountCodeInsert): Promise<void>;
+  latestAccountCode(
+    userId: string,
+    purpose: AccountCodeRow["purpose"],
+  ): Promise<AccountCodeRow | undefined>;
+  incrementCodeAttempts(id: string): Promise<void>;
+  consumeRecoveryCode(
+    id: string,
+    userId: string,
+    passwordHash: string,
+    usedAt: Date,
+  ): Promise<boolean>;
+  verifyEmail(id: string, userId: string, verifiedAt: Date): Promise<boolean>;
   listProjects(ownerId: string): Promise<ProjectRow[]>;
   countProjects(ownerId: string): Promise<number>;
   findOwnedProject(

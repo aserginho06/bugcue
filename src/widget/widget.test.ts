@@ -89,8 +89,28 @@ describe("external widget", () => {
     const alert = document
       .querySelector("bugcue-widget")
       ?.shadowRoot?.querySelector("[role=alert]");
-    expect(alert?.textContent).toContain("Project configuration was not found");
+    expect(alert?.textContent).toContain("Invalid project key");
   });
+
+  it.each([
+    ["inactive project", "Project is paused.", "paused"],
+    ["wrong origin", "Origin is not allowed.", "origin"],
+  ])(
+    "shows a readable API error for an %s",
+    async (_case, apiError, message) => {
+      window.fetch = vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: apiError }), {
+          status: 403,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+      await initializeWidget(project.publicKey, location.origin);
+      const alert = document
+        .querySelector("bugcue-widget")
+        ?.shadowRoot?.querySelector("[role=alert]");
+      expect(alert?.textContent?.toLowerCase()).toContain(message);
+    },
+  );
 
   it("uses a safe color fallback and rejects malformed configuration", async () => {
     window.fetch = vi.fn().mockResolvedValueOnce(

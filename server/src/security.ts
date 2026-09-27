@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 
 const maxMessageLength = 500;
 
@@ -6,6 +6,8 @@ export const createId = (prefix: string) => `${prefix}_${randomUUID()}`;
 export const createPublicKey = () =>
   `pk_test_${randomBytes(18).toString("base64url")}`;
 export const createSessionToken = () => randomBytes(32).toString("base64url");
+export const createConfirmationCode = () =>
+  String(randomInt(0, 1_000_000)).padStart(6, "0");
 export const hashToken = (token: string) =>
   createHash("sha256").update(token).digest("hex");
 

@@ -62,6 +62,11 @@ export default function Auth({ mode }: { mode: "login" | "register" }) {
             Email
             <input name="email" type="email" required autoComplete="email" />
           </label>
+          {mode === "login" && (
+            <Link className="auth-help" to="/forgot-password">
+              Forgot password?
+            </Link>
+          )}
           <label>
             Password
             <input

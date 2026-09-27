@@ -12,6 +12,7 @@ import { buildServer } from "../src/app.js";
 import { createDatabase, type DatabaseContext } from "../src/db/client.js";
 import { runMigrations } from "../src/db/migrations.js";
 import {
+  accountCodes,
   comments,
   projects,
   reports,
@@ -19,6 +20,7 @@ import {
   sessions,
   users,
 } from "../src/db/schema.js";
+import { eq } from "drizzle-orm";
 import { createId } from "../src/security.js";
 import { createLocalScreenshotStorage } from "../src/storage/local.js";
 import { ensureDemoProject } from "../src/demo.js";
@@ -30,6 +32,8 @@ describe("BugCue server", () => {
   let temporaryDirectory: string;
   let database: DatabaseContext;
   let server: Awaited<ReturnType<typeof buildServer>>;
+  let recoveryCode: string | undefined;
+  let verificationCode: string | undefined;
 
   beforeEach(async () => {
     temporaryDirectory = mkdtempSync(join(tmpdir(), "bugcue-server-"));
@@ -37,6 +41,14 @@ describe("BugCue server", () => {
     runMigrations(database);
     server = await buildServer({
       database,
+      emailSender: {
+        sendRecoveryCode: async (_email, code) => {
+          recoveryCode = code;
+        },
+        sendVerificationCode: async (_email, code) => {
+          verificationCode = code;
+        },
+      },
       config: {
         port: 3001,
         host: "127.0.0.1",
@@ -52,6 +64,26 @@ describe("BugCue server", () => {
       },
     });
   });
+
+  async function requestRecovery(email = "owner@example.com") {
+    return server.app.inject({
+      method: "POST",
+      url: "/api/auth/recovery/request",
+      payload: { email },
+    });
+  }
+
+  async function resetPassword(
+    code: string,
+    email = "owner@example.com",
+    password = "new-password-123",
+  ) {
+    return server.app.inject({
+      method: "POST",
+      url: "/api/auth/recovery/reset",
+      payload: { email, code, password },
+    });
+  }
 
   afterEach(async () => {
     await server.app.close();
@@ -198,6 +230,117 @@ describe("BugCue server", () => {
       );
     }
     expect(statuses.at(-1)).toBe(429);
+  });
+
+  it("returns the same recovery response for existing and unknown emails", async () => {
+    await register();
+    const existing = await requestRecovery();
+    const missing = await requestRecovery("missing@example.com");
+    expect(existing.statusCode).toBe(200);
+    expect(missing.statusCode).toBe(200);
+    expect(existing.json()).toEqual(missing.json());
+    expect(existing.json().message).toBe(
+      "If an account exists for this email, we sent a recovery code.",
+    );
+  });
+
+  it("resets a password once and invalidates existing sessions", async () => {
+    await register();
+    const { cookie } = await login();
+    await requestRecovery();
+    expect(recoveryCode).toMatch(/^\d{6}$/);
+    const storedCode = (await database.db.select().from(accountCodes))[0];
+    expect(storedCode.codeHash).not.toBe(recoveryCode);
+    expect((await resetPassword(recoveryCode!)).statusCode).toBe(200);
+    expect((await resetPassword(recoveryCode!)).statusCode).toBe(400);
+    expect((await login()).response.statusCode).toBe(401);
+    expect(
+      (await login("owner@example.com", "new-password-123")).response
+        .statusCode,
+    ).toBe(200);
+    const oldSession = await server.app.inject({
+      method: "GET",
+      url: "/api/auth/me",
+      headers: { cookie },
+    });
+    expect(oldSession.statusCode).toBe(401);
+  });
+
+  it("rejects invalid and expired recovery codes", async () => {
+    await register();
+    await requestRecovery();
+    expect((await resetPassword("111111")).statusCode).toBe(400);
+    await database.db
+      .update(accountCodes)
+      .set({ expiresAt: new Date(0) })
+      .where(eq(accountCodes.purpose, "recovery"));
+    expect((await resetPassword(recoveryCode!)).statusCode).toBe(400);
+  });
+
+  it("verifies email once and persists its status", async () => {
+    const cookie = await authenticated();
+    const requested = await server.app.inject({
+      method: "POST",
+      url: "/api/account/email-verification/request",
+      headers: { cookie, origin: appOrigin },
+    });
+    expect(requested.statusCode).toBe(200);
+    expect(verificationCode).toMatch(/^\d{6}$/);
+    const confirmed = await server.app.inject({
+      method: "POST",
+      url: "/api/account/email-verification/confirm",
+      headers: { cookie, origin: appOrigin },
+      payload: { code: verificationCode },
+    });
+    expect(confirmed.statusCode).toBe(200);
+    expect(confirmed.json().user.emailVerifiedAt).toBeTruthy();
+    const reused = await server.app.inject({
+      method: "POST",
+      url: "/api/account/email-verification/confirm",
+      headers: { cookie, origin: appOrigin },
+      payload: { code: verificationCode },
+    });
+    expect(reused.statusCode).toBe(400);
+    const me = await server.app.inject({
+      method: "GET",
+      url: "/api/auth/me",
+      headers: { cookie },
+    });
+    expect(me.json().user.emailVerifiedAt).toBeTruthy();
+  });
+
+  it("rejects expired verification codes and enforces resend cooldown", async () => {
+    const cookie = await authenticated();
+    const headers = { cookie, origin: appOrigin };
+    expect(
+      (
+        await server.app.inject({
+          method: "POST",
+          url: "/api/account/email-verification/request",
+          headers,
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect(
+      (
+        await server.app.inject({
+          method: "POST",
+          url: "/api/account/email-verification/request",
+          headers,
+        })
+      ).statusCode,
+    ).toBe(429);
+    await database.db
+      .update(accountCodes)
+      .set({ expiresAt: new Date(0) })
+      .where(eq(accountCodes.purpose, "verification"));
+    const expired = await server.app.inject({
+      method: "POST",
+      url: "/api/account/email-verification/confirm",
+      headers,
+      payload: { code: verificationCode },
+    });
+    expect(expired.statusCode).toBe(400);
   });
 
   it("rejects authenticated routes without a session", async () => {

@@ -13,7 +13,9 @@ import { createDatabase } from "./db/client.js";
 import { runMigrations } from "./db/migrations.js";
 import { createPostgresDatabase } from "./db/postgres.js";
 import { ensureDemoProject } from "./demo.js";
+import { createEmailSender, type EmailSender } from "./email.js";
 import {
+  createConfirmationCode,
   createId,
   createPublicKey,
   createSessionToken,
@@ -34,6 +36,11 @@ const statuses = ["New", "Investigating", "Fixed", "Closed"] as const;
 const languages = ["en", "pt"] as const;
 const positions = ["bottom-right", "bottom-left"] as const;
 const limits = { projects: 3, reports: 100, comments: 20 } as const;
+const codeTtlMs = 15 * 60 * 1000;
+const codeCooldownMs = 60 * 1000;
+const maxCodeAttempts = 5;
+const recoveryResponse =
+  "If an account exists for this email, we sent a recovery code.";
 const dummyPasswordHash =
   "$2b$12$J6h.9j0OzU86EerVG2FxYe3tUDs6e1Ui50WPhM9BveMntkOK6IqWO";
 
@@ -44,6 +51,13 @@ const credentialsSchema = z.object({
 const registerSchema = credentialsSchema.extend({
   name: z.string().trim().min(1).max(100),
 });
+const emailSchema = z.object({ email: z.string().trim().email().max(254) });
+const codeSchema = z.string().regex(/^\d{6}$/);
+const resetPasswordSchema = emailSchema.extend({
+  code: codeSchema,
+  password: z.string().min(8).max(128),
+});
+const verificationSchema = z.object({ code: codeSchema });
 const projectSchema = z.object({
   name: z.string().trim().min(1).max(120),
   url: z
@@ -88,6 +102,7 @@ function publicUser(user: UserRow) {
     id: user.id,
     name: user.name,
     email: user.email,
+    emailVerifiedAt: user.emailVerifiedAt,
     createdAt: user.createdAt,
   };
 }
@@ -159,6 +174,7 @@ export async function buildServer(
     config?: ServerConfig;
     database?: DatabaseAdapter;
     screenshotStorage?: ScreenshotStorage;
+    emailSender?: EmailSender;
   } = {},
 ) {
   const config = options.config ?? loadConfig();
@@ -184,6 +200,9 @@ export async function buildServer(
           bucket: config.supabaseBucket!,
         })
       : createLocalScreenshotStorage(config.uploadDir));
+  const emailSender =
+    options.emailSender ??
+    createEmailSender({ apiKey: config.resendApiKey, from: config.emailFrom });
   if (config.environment !== "test") {
     await ensureDemoProject(database, config.appOrigin);
   }
@@ -315,10 +334,92 @@ export async function buildServer(
         name: body.name,
         email,
         passwordHash: await bcrypt.hash(body.password, config.bcryptRounds),
+        emailVerifiedAt: null,
         createdAt: new Date(),
       };
       await database.insertUser(user);
       return reply.code(201).send({ user: publicUser(user) });
+    },
+  );
+
+  app.post(
+    "/api/auth/recovery/request",
+    { config: { rateLimit: { max: 3, timeWindow: "15 minutes" } } },
+    async (request) => {
+      const body = emailSchema.parse(request.body);
+      const user = await database.findUserByEmail(normalizeEmail(body.email));
+      const code = createConfirmationCode();
+      const codeHash = await bcrypt.hash(code, config.bcryptRounds);
+      if (user) {
+        const now = new Date();
+        const latest = await database.latestAccountCode(user.id, "recovery");
+        if (
+          !latest ||
+          now.getTime() - latest.createdAt.getTime() >= codeCooldownMs
+        ) {
+          try {
+            await emailSender.sendRecoveryCode(user.email, code);
+            await database.insertAccountCode({
+              id: createId("code"),
+              userId: user.id,
+              purpose: "recovery",
+              codeHash,
+              expiresAt: new Date(now.getTime() + codeTtlMs),
+              attempts: 0,
+              usedAt: null,
+              createdAt: now,
+            });
+          } catch {
+            app.log.error(
+              { event: "recovery-email-failed" },
+              "Email delivery failed.",
+            );
+          }
+        }
+      }
+      return { message: recoveryResponse };
+    },
+  );
+
+  app.post(
+    "/api/auth/recovery/reset",
+    { config: { rateLimit: { max: 10, timeWindow: "15 minutes" } } },
+    async (request, reply) => {
+      const body = resetPasswordSchema.parse(request.body);
+      const user = await database.findUserByEmail(normalizeEmail(body.email));
+      const entry = user
+        ? await database.latestAccountCode(user.id, "recovery")
+        : undefined;
+      const now = new Date();
+      const eligible =
+        entry &&
+        !entry.usedAt &&
+        entry.expiresAt > now &&
+        entry.attempts < maxCodeAttempts;
+      const valid = await bcrypt.compare(
+        body.code,
+        eligible ? entry.codeHash : dummyPasswordHash,
+      );
+      if (!user || !entry || !eligible || !valid) {
+        if (entry && !entry.usedAt && entry.expiresAt > now) {
+          await database.incrementCodeAttempts(entry.id);
+        }
+        return reply
+          .code(400)
+          .send({ error: "Invalid or expired recovery code." });
+      }
+      const updated = await database.consumeRecoveryCode(
+        entry.id,
+        user.id,
+        await bcrypt.hash(body.password, config.bcryptRounds),
+        now,
+      );
+      if (!updated) {
+        return reply
+          .code(400)
+          .send({ error: "Invalid or expired recovery code." });
+      }
+      return { message: "Password updated. You can now sign in." };
     },
   );
 
@@ -361,6 +462,86 @@ export async function buildServer(
     if (!user) return;
     return { user: publicUser(user) };
   });
+
+  app.post(
+    "/api/account/email-verification/request",
+    { config: { rateLimit: { max: 3, timeWindow: "15 minutes" } } },
+    async (request, reply) => {
+      const user = await authenticatedUser(request, reply, database);
+      if (!user) return;
+      if (user.emailVerifiedAt)
+        return { message: "Email is already verified." };
+      const now = new Date();
+      const latest = await database.latestAccountCode(user.id, "verification");
+      if (
+        latest &&
+        now.getTime() - latest.createdAt.getTime() < codeCooldownMs
+      ) {
+        return reply
+          .code(429)
+          .send({ error: "Wait before requesting another code." });
+      }
+      const code = createConfirmationCode();
+      try {
+        await emailSender.sendVerificationCode(user.email, code);
+        await database.insertAccountCode({
+          id: createId("code"),
+          userId: user.id,
+          purpose: "verification",
+          codeHash: await bcrypt.hash(code, config.bcryptRounds),
+          expiresAt: new Date(now.getTime() + codeTtlMs),
+          attempts: 0,
+          usedAt: null,
+          createdAt: now,
+        });
+      } catch {
+        app.log.error(
+          { event: "verification-email-failed" },
+          "Email delivery failed.",
+        );
+        return reply
+          .code(503)
+          .send({ error: "Verification email could not be sent." });
+      }
+      return { message: "Verification code sent." };
+    },
+  );
+
+  app.post(
+    "/api/account/email-verification/confirm",
+    { config: { rateLimit: { max: 10, timeWindow: "15 minutes" } } },
+    async (request, reply) => {
+      const user = await authenticatedUser(request, reply, database);
+      if (!user) return;
+      const body = verificationSchema.parse(request.body);
+      const entry = await database.latestAccountCode(user.id, "verification");
+      const now = new Date();
+      const eligible =
+        entry &&
+        !entry.usedAt &&
+        entry.expiresAt > now &&
+        entry.attempts < maxCodeAttempts;
+      const valid = await bcrypt.compare(
+        body.code,
+        eligible ? entry.codeHash : dummyPasswordHash,
+      );
+      if (!entry || !eligible || !valid) {
+        if (entry && !entry.usedAt && entry.expiresAt > now) {
+          await database.incrementCodeAttempts(entry.id);
+        }
+        return reply
+          .code(400)
+          .send({ error: "Invalid or expired verification code." });
+      }
+      if (!(await database.verifyEmail(entry.id, user.id, now))) {
+        return reply
+          .code(400)
+          .send({ error: "Invalid or expired verification code." });
+      }
+      const updated = await database.findUserByEmail(user.email);
+      return { user: publicUser(updated!) };
+    },
+  );
 
   app.get("/api/projects", async (request, reply) => {
     const user = await authenticatedUser(request, reply, database);
@@ -541,18 +722,20 @@ export async function buildServer(
   app.get<{ Params: { publicKey: string } }>(
     "/api/public/projects/:publicKey",
     async (request, reply) => {
+      const requestOrigin = strictOrigin(request.headers.origin);
+      if (requestOrigin) {
+        reply
+          .header("Access-Control-Allow-Origin", requestOrigin)
+          .header("Vary", "Origin");
+      }
       const project = await database.findProjectByKey(request.params.publicKey);
       if (!project)
         return reply.code(404).send({ error: "Project not found." });
       if (!project.active)
         return reply.code(403).send({ error: "Project is paused." });
-      const requestOrigin = strictOrigin(request.headers.origin);
       if (!requestOrigin || requestOrigin !== projectOrigin(project.url)) {
         return reply.code(403).send({ error: "Origin is not allowed." });
       }
-      reply
-        .header("Access-Control-Allow-Origin", requestOrigin)
-        .header("Vary", "Origin");
       return publicProject(project);
     },
   );

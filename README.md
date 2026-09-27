@@ -34,6 +34,8 @@ Create a Blueprint from `render.yaml`. Set these secret/environment values in Re
 
 The Docker image builds the frontend, widget, and API. Run the migration separately, then use `npm run server:start` as the Render Docker Command so Fastify can bind to Render's `PORT` immediately. Production frontend requests default to the same origin, so `VITE_API_URL` is unnecessary. `/health` returns only `{"status":"ok"}`.
 
+Account recovery and optional email verification use Resend. Verify a sending domain in Resend, create a server API key, and set `RESEND_API_KEY` plus `EMAIL_FROM` (for example, `BugCue <account@example.com>`) in Render. Production startup rejects missing email configuration. Codes expire after 15 minutes, are stored only as hashes, and are never logged.
+
 ## Local backup and restore
 
 The backup scripts apply only to the local SQLite/file adapter. The restore target must be empty.

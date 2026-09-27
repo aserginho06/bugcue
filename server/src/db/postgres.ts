@@ -1,8 +1,9 @@
-import { and, count, desc, eq, gt } from "drizzle-orm";
+import { and, count, desc, eq, gt, isNull, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
 import type { DatabaseAdapter } from "./adapter.js";
 import {
+  accountCodes,
   comments,
   projects,
   reports,
@@ -40,6 +41,76 @@ export function createPostgresDatabase(databaseUrl: string): DatabaseAdapter {
     },
     async deleteSession(tokenHash) {
       await db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
+    },
+    async deleteUserSessions(userId) {
+      await db.delete(sessions).where(eq(sessions.userId, userId));
+    },
+    async insertAccountCode(code) {
+      await db.insert(accountCodes).values(code);
+    },
+    async latestAccountCode(userId, purpose) {
+      return (
+        await db
+          .select()
+          .from(accountCodes)
+          .where(
+            and(
+              eq(accountCodes.userId, userId),
+              eq(accountCodes.purpose, purpose),
+            ),
+          )
+          .orderBy(desc(accountCodes.createdAt))
+          .limit(1)
+      )[0];
+    },
+    async incrementCodeAttempts(id) {
+      await db
+        .update(accountCodes)
+        .set({ attempts: sql`${accountCodes.attempts} + 1` })
+        .where(and(eq(accountCodes.id, id), isNull(accountCodes.usedAt)));
+    },
+    async consumeRecoveryCode(id, userId, passwordHash, usedAt) {
+      return db.transaction(async (tx) => {
+        const consumed = await tx
+          .update(accountCodes)
+          .set({ usedAt })
+          .where(
+            and(
+              eq(accountCodes.id, id),
+              eq(accountCodes.userId, userId),
+              isNull(accountCodes.usedAt),
+            ),
+          )
+          .returning({ id: accountCodes.id });
+        if (consumed.length !== 1) return false;
+        await tx
+          .update(users)
+          .set({ passwordHash })
+          .where(eq(users.id, userId));
+        await tx.delete(sessions).where(eq(sessions.userId, userId));
+        return true;
+      });
+    },
+    async verifyEmail(id, userId, verifiedAt) {
+      return db.transaction(async (tx) => {
+        const consumed = await tx
+          .update(accountCodes)
+          .set({ usedAt: verifiedAt })
+          .where(
+            and(
+              eq(accountCodes.id, id),
+              eq(accountCodes.userId, userId),
+              isNull(accountCodes.usedAt),
+            ),
+          )
+          .returning({ id: accountCodes.id });
+        if (consumed.length !== 1) return false;
+        await tx
+          .update(users)
+          .set({ emailVerifiedAt: verifiedAt })
+          .where(eq(users.id, userId));
+        return true;
+      });
     },
     async listProjects(ownerId) {
       return db

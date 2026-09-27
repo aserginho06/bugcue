@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import postgres from "postgres";
 import { loadConfig } from "../config.js";
@@ -33,10 +33,17 @@ if (config.production) {
   let timeout: NodeJS.Timeout | undefined;
   migrationLog("start");
   try {
-    const migration = await readFile(
-      resolve("server/drizzle-postgres/0000_initial.sql"),
-      "utf8",
-    );
+    const migrationDirectory = resolve("server/drizzle-postgres");
+    const migrationFiles = (await readdir(migrationDirectory))
+      .filter((file) => file.endsWith(".sql"))
+      .sort();
+    const migration = (
+      await Promise.all(
+        migrationFiles.map((file) =>
+          readFile(resolve(migrationDirectory, file), "utf8"),
+        ),
+      )
+    ).join("\n");
     await Promise.race([
       client.unsafe(
         `SET statement_timeout = '15s'; SET lock_timeout = '5s'; ${migration}`,
