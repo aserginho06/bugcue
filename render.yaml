@@ -3,7 +3,7 @@ services:
     name: bugcue
     runtime: docker
     plan: free
-    dockerCommand: npm run server:start
+    dockerCommand: npm run db:migrate:prod && npm run server:start
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
@@ -19,4 +19,8 @@ services:
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
       - key: SUPABASE_BUCKET
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
         sync: false

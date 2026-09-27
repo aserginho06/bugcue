@@ -19,7 +19,7 @@ The dashboard defaults to `http://localhost:5173`; the API defaults to `http://1
 
 1. Create a Supabase project and copy its PostgreSQL connection string. Use the pooler connection suitable for a persistent server and require TLS.
 2. In Storage, create the bucket named by `SUPABASE_BUCKET` and keep it private. Do not add a public read policy.
-3. Apply `server/drizzle-postgres/0000_initial.sql` once with `npm run db:migrate:prod` using the production variables. The migration is idempotent and mirrors the SQLite tables, indexes, ownership fields, and cascades.
+3. Start production with `npm run db:migrate:prod && npm run server:start`. Pending PostgreSQL migrations are applied in order inside a locked transaction before Fastify starts.
 4. Keep `SUPABASE_SERVICE_ROLE_KEY` server-only. Never prefix it with `VITE_` or place it in Render build arguments.
 
 ## Render deployment
@@ -32,7 +32,7 @@ Create a Blueprint from `render.yaml`. Set these secret/environment values in Re
 - `SUPABASE_SERVICE_ROLE_KEY`: the service-role key;
 - `SUPABASE_BUCKET`: the private bucket name.
 
-The Docker image builds the frontend, widget, and API. Run the migration separately, then use `npm run server:start` as the Render Docker Command so Fastify can bind to Render's `PORT` immediately. Production frontend requests default to the same origin, so `VITE_API_URL` is unnecessary. `/health` returns only `{"status":"ok"}`.
+The Docker image builds the frontend, widget, and API. Use `npm run db:migrate:prod && npm run server:start` as the Render Docker Command; failed migrations stop startup, while successful or already-applied migrations proceed to Fastify. Production frontend requests default to the same origin, so `VITE_API_URL` is unnecessary. `/health` returns only `{"status":"ok"}`.
 
 Account recovery and optional email verification use Resend. Verify a sending domain in Resend, create a server API key, and set `RESEND_API_KEY` plus `EMAIL_FROM` (for example, `BugCue <account@example.com>`) in Render. Production startup rejects missing email configuration. Codes expire after 15 minutes, are stored only as hashes, and are never logged.
 
