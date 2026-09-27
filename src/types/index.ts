@@ -51,6 +51,15 @@ export type Report = {
   comments: Comment[];
 };
 
+export type ReportSummary = {
+  total: number;
+  active: number;
+  new: number;
+  investigating: number;
+  resolved: number;
+  activeByPriority: Record<Priority, number>;
+};
+
 export type LegacyReport = Report & { screenshot?: string };
 export type Settings = { language: Language };
 export type AnnotationPin = { x: number; y: number };

@@ -11,11 +11,10 @@ import { Badge, PageHead } from "../components/UI";
 import { useLocale } from "../i18n";
 import { useData } from "../data/DataContext";
 import { useAuth } from "../auth/AuthContext";
-import { activeReports } from "../services/reportStats";
 export default function Overview() {
   const { dashboard } = useLocale();
   const { user } = useAuth();
-  const { reports, projects, loading, error } = useData();
+  const { reports, reportSummary, projects, loading, error } = useData();
   if (loading) return <div className="page">Loading workspace...</div>;
   if (error)
     return (
@@ -23,28 +22,11 @@ export default function Overview() {
         {error}
       </div>
     );
-  const openReports = activeReports(reports);
   const stats = [
     [dashboard.projectCount, projects.length, FolderKanban, "violet"],
-    [
-      dashboard.newReports,
-      reports.filter((r) => r.status === "New").length,
-      Bug,
-      "blue",
-    ],
-    [
-      dashboard.investigating,
-      reports.filter((r) => r.status === "Investigating").length,
-      Clock3,
-      "yellow",
-    ],
-    [
-      dashboard.resolved,
-      reports.filter((r) => r.status === "Fixed" || r.status === "Closed")
-        .length,
-      CheckCircle2,
-      "green",
-    ],
+    [dashboard.newReports, reportSummary.new, Bug, "blue"],
+    [dashboard.investigating, reportSummary.investigating, Clock3, "yellow"],
+    [dashboard.resolved, reportSummary.resolved, CheckCircle2, "green"],
   ] as const;
   const priorities = ["Critical", "High", "Medium", "Low"] as const;
   const displayName =
@@ -118,7 +100,7 @@ export default function Overview() {
           </div>
           <div className="priority-bars">
             {priorities.map((p) => {
-              const n = openReports.filter((r) => r.priority === p).length;
+              const n = reportSummary.activeByPriority[p];
               return (
                 <div key={p}>
                   <div>
@@ -132,8 +114,8 @@ export default function Overview() {
                     <em
                       className={`fill-${p.toLowerCase()}`}
                       style={{
-                        width: openReports.length
-                          ? `${Math.max(8, (n / openReports.length) * 100)}%`
+                        width: reportSummary.active
+                          ? `${Math.max(8, (n / reportSummary.active) * 100)}%`
                           : "0%",
                       }}
                     />

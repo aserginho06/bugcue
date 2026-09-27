@@ -101,6 +101,17 @@ const publicReportSchema = z.object({
   consoleErrors: z.array(z.unknown()).max(20).default([]),
   failedRequests: z.array(z.unknown()).max(20).default([]),
 });
+const reportListSchema = z.object({
+  projectId: z.string().min(1).max(100).optional(),
+  status: z.enum(statuses).optional(),
+  priority: z.enum(priorities).optional(),
+  search: z.string().trim().max(200).optional(),
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
+  sort: z.enum(["newest", "oldest", "priority"]).default("newest"),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+});
 
 function publicUser(user: UserRow) {
   return {
@@ -172,6 +183,11 @@ async function ownedReport(
 
 function projectOrigin(url: string) {
   return new URL(url).origin;
+}
+
+function safePageUrl(value: string) {
+  const url = new URL(value);
+  return `${url.origin}${url.pathname}`;
 }
 
 export async function buildServer(
@@ -640,7 +656,22 @@ export async function buildServer(
   app.get("/api/reports", async (request, reply) => {
     const user = await authenticatedUser(request, reply, database);
     if (!user) return;
-    return { reports: await database.listReports(user.id) };
+    const query = reportListSchema.parse(request.query);
+    const result = await database.listReports(user.id, {
+      ...query,
+      offset: (query.page - 1) * query.limit,
+    });
+    const summary = await database.reportSummary(user.id);
+    return {
+      reports: result.reports,
+      pagination: {
+        page: query.page,
+        limit: query.limit,
+        total: result.total,
+        hasMore: query.page * query.limit < result.total,
+      },
+      summary,
+    };
   });
 
   app.get<{ Params: { id: string } }>(
@@ -793,7 +824,7 @@ export async function buildServer(
         projectId: project.id,
         title: body.title,
         description: body.description,
-        page: body.page,
+        page: safePageUrl(body.page),
         browser: body.browser,
         os: body.os,
         resolution: body.resolution,

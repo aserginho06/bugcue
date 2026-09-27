@@ -2,7 +2,20 @@ import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { drizzle } from "drizzle-orm/better-sqlite3";
-import { and, count, desc, eq, gt, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  gt,
+  isNull,
+  like,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import type {
   DatabaseAdapter,
   ReportInsert,
@@ -201,15 +214,83 @@ export function createDatabase(path: string) {
           .run(),
       );
     },
-    async listReports(ownerId) {
-      return (
+    async listReports(ownerId, query) {
+      const search = query.search
+        ? `%${query.search.toLowerCase()}%`
+        : undefined;
+      const conditions = [
+        eq(projects.ownerId, ownerId),
+        query.projectId ? eq(reports.projectId, query.projectId) : undefined,
+        query.status ? eq(reports.status, query.status) : undefined,
+        query.priority ? eq(reports.priority, query.priority) : undefined,
+        query.from ? gte(reports.createdAt, query.from) : undefined,
+        query.to ? lte(reports.createdAt, query.to) : undefined,
+        search
+          ? or(
+              like(sql`lower(${reports.title})`, search),
+              like(sql`lower(${reports.description})`, search),
+              like(sql`lower(${reports.page})`, search),
+            )
+          : undefined,
+      ].filter((value) => value !== undefined);
+      const where = and(...conditions);
+      const priorityOrder = sql`case ${reports.priority}
+        when 'Critical' then 4 when 'High' then 3
+        when 'Medium' then 2 else 1 end`;
+      const order =
+        query.sort === "oldest"
+          ? [asc(reports.createdAt)]
+          : query.sort === "priority"
+            ? [desc(priorityOrder), desc(reports.createdAt)]
+            : [desc(reports.createdAt)];
+      const values = await db
+        .select({ report: reports })
+        .from(reports)
+        .innerJoin(projects, eq(reports.projectId, projects.id))
+        .where(where)
+        .orderBy(...order)
+        .limit(query.limit)
+        .offset(query.offset);
+      const total = (
         await db
-          .select({ report: reports })
+          .select({ value: count() })
+          .from(reports)
+          .innerJoin(projects, eq(reports.projectId, projects.id))
+          .where(where)
+      )[0].value;
+      return { reports: values.map((item) => item.report), total };
+    },
+    async reportSummary(ownerId) {
+      const value = (
+        await db
+          .select({
+            total: count(),
+            active: sql<number>`sum(case when ${reports.status} in ('New', 'Investigating') then 1 else 0 end)`,
+            new: sql<number>`sum(case when ${reports.status} = 'New' then 1 else 0 end)`,
+            investigating: sql<number>`sum(case when ${reports.status} = 'Investigating' then 1 else 0 end)`,
+            resolved: sql<number>`sum(case when ${reports.status} in ('Fixed', 'Closed') then 1 else 0 end)`,
+            low: sql<number>`sum(case when ${reports.priority} = 'Low' and ${reports.status} in ('New', 'Investigating') then 1 else 0 end)`,
+            medium: sql<number>`sum(case when ${reports.priority} = 'Medium' and ${reports.status} in ('New', 'Investigating') then 1 else 0 end)`,
+            high: sql<number>`sum(case when ${reports.priority} = 'High' and ${reports.status} in ('New', 'Investigating') then 1 else 0 end)`,
+            critical: sql<number>`sum(case when ${reports.priority} = 'Critical' and ${reports.status} in ('New', 'Investigating') then 1 else 0 end)`,
+          })
           .from(reports)
           .innerJoin(projects, eq(reports.projectId, projects.id))
           .where(eq(projects.ownerId, ownerId))
-          .orderBy(desc(reports.createdAt))
-      ).map((item) => item.report);
+      )[0];
+      return {
+        total: Number(value.total),
+        active: Number(value.active ?? 0),
+        new: Number(value.new ?? 0),
+        investigating: Number(value.investigating ?? 0),
+        resolved: Number(value.resolved ?? 0),
+        activeByPriority: {
+          Low: Number(value.low ?? 0),
+          Medium: Number(value.medium ?? 0),
+          High: Number(value.high ?? 0),
+          Critical: Number(value.critical ?? 0),
+        },
+      };
     },
     async countReports(projectId) {
       return (

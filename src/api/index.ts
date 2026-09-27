@@ -1,4 +1,5 @@
 import type { Priority, Project, Report, Status, User } from "../types";
+import type { ReportSummary } from "../types";
 import { apiBlob, apiRequest } from "./client";
 
 export type ProjectInput = Pick<
@@ -12,6 +13,24 @@ export type ProjectInput = Pick<
   | "collectNetwork"
   | "active"
 >;
+
+export type ReportListQuery = {
+  projectId?: string;
+  status?: Status;
+  priority?: Priority;
+  search?: string;
+  from?: string;
+  to?: string;
+  sort?: "newest" | "oldest" | "priority";
+  page?: number;
+  limit?: number;
+};
+
+export type ReportListResponse = {
+  reports: Report[];
+  pagination: { page: number; limit: number; total: number; hasMore: boolean };
+  summary: ReportSummary;
+};
 
 export const api = {
   public: {
@@ -85,7 +104,15 @@ export const api = {
       apiRequest<void>(`/api/projects/${id}`, { method: "DELETE" }),
   },
   reports: {
-    list: () => apiRequest<{ reports: Report[] }>("/api/reports"),
+    list: (query: ReportListQuery = {}) => {
+      const parameters = new URLSearchParams();
+      for (const [key, value] of Object.entries(query)) {
+        if (value !== undefined && value !== "")
+          parameters.set(key, String(value));
+      }
+      const suffix = parameters.size ? `?${parameters.toString()}` : "";
+      return apiRequest<ReportListResponse>(`/api/reports${suffix}`);
+    },
     get: (id: string) => apiRequest<{ report: Report }>(`/api/reports/${id}`),
     update: (id: string, input: { status?: Status; priority?: Priority }) =>
       apiRequest<{ report: Report }>(`/api/reports/${id}`, {

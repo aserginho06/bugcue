@@ -206,8 +206,16 @@ try {
     if (message.type() === "error") errors.push(message.text());
   };
   const onPageError = (error) => errors.push(error.message);
+  const onResponse = (response) => {
+    if (response.status() >= 500) {
+      errors.push(
+        `${response.status()} ${response.request().method()} ${response.url()}`,
+      );
+    }
+  };
   page.on("console", onConsole);
   page.on("pageerror", onPageError);
+  page.on("response", onResponse);
 
   await page.goto(`${appUrl}/app/projects`);
   await page.getByRole("button", { name: "New project" }).click();
@@ -316,6 +324,12 @@ try {
     page.getByText("Backend smoke report").click(),
   ]);
   await page.getByText("Reported on External Smoke Project").waitFor();
+  await page.getByText("Chrome", { exact: true }).waitFor();
+  await page.getByText("Windows", { exact: true }).waitFor();
+  await page.getByText(/^\d+ × \d+$/).waitFor();
+  await page
+    .getByRole("link", { name: `${externalUrl}/external-demo.html` })
+    .waitFor();
   await page.getByRole("img", { name: "Page captured with report" }).waitFor();
   await page.getByLabel("Add internal comment").fill("Persisted smoke comment");
   await page.getByRole("button", { name: "Add comment" }).click();
@@ -334,6 +348,8 @@ try {
     management.getByLabel("Priority").selectOption("Critical"),
   ]);
 
+  const persistedReportUrl = page.url();
+  await page.goto("about:blank");
   await Promise.all([stopProcess(frontend.child), stopProcess(api.child)]);
   api = startApi();
   frontend = startFrontend();
@@ -353,7 +369,7 @@ try {
   if (!persistedDemo.ok) {
     throw new Error("Demo project did not persist after the API restart");
   }
-  await page.reload({ waitUntil: "networkidle" });
+  await page.goto(persistedReportUrl, { waitUntil: "networkidle" });
   await page.getByText("Persisted smoke comment").waitFor();
   await page.getByRole("img", { name: "Page captured with report" }).waitFor();
   if (
@@ -366,9 +382,12 @@ try {
   }
 
   if (errors.length)
-    throw new Error(`Browser console errors: ${errors.join(" | ")}`);
+    throw new Error(
+      `Browser console errors: ${errors.join(" | ")}\nAPI output: ${api.output()}`,
+    );
   page.off("console", onConsole);
   page.off("pageerror", onPageError);
+  page.off("response", onResponse);
   await page.getByRole("button", { name: "Sign out" }).click();
   await page.waitForURL(`${appUrl}/login`);
   await page.goto(`${appUrl}/app/reports`);

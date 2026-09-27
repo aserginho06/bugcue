@@ -7,11 +7,18 @@ import {
   useState,
 } from "react";
 import { api, type ProjectInput } from "../api";
-import type { Priority, Project, Report, Status } from "../types";
+import type {
+  Priority,
+  Project,
+  Report,
+  ReportSummary,
+  Status,
+} from "../types";
 
 type DataValue = {
   projects: Project[];
   reports: Report[];
+  reportSummary: ReportSummary;
   loading: boolean;
   error?: string;
   refresh: () => Promise<void>;
@@ -31,10 +38,19 @@ const normalizeReport = (report: Report): Report => ({
   ...report,
   comments: report.comments ?? [],
 });
+const emptySummary: ReportSummary = {
+  total: 0,
+  active: 0,
+  new: 0,
+  investigating: 0,
+  resolved: 0,
+  activeByPriority: { Low: 0, Medium: 0, High: 0, Critical: 0 },
+};
 
 export function DataProvider({ children }: { children: React.ReactNode }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
+  const [reportSummary, setReportSummary] = useState(emptySummary);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
 
@@ -43,10 +59,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     try {
       const [projectData, reportData] = await Promise.all([
         api.projects.list(),
-        api.reports.list(),
+        api.reports.list({ limit: 4, sort: "newest" }),
       ]);
       setProjects(projectData.projects);
       setReports(reportData.reports.map(normalizeReport));
+      setReportSummary(reportData.summary);
     } catch (failure) {
       setError(
         failure instanceof Error ? failure.message : "Unable to load data.",
@@ -77,6 +94,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     () => ({
       projects,
       reports,
+      reportSummary,
       loading,
       error,
       refresh,
@@ -107,14 +125,16 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             item.id === id ? { ...item, ...normalized } : item,
           ),
         );
+        await refresh();
         return normalized;
       },
       deleteReport: async (id) => {
         await api.reports.remove(id);
         setReports((current) => current.filter((item) => item.id !== id));
+        await refresh();
       },
     }),
-    [error, loading, projects, refresh, reports],
+    [error, loading, projects, refresh, reportSummary, reports],
   );
 
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;

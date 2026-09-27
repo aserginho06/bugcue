@@ -20,6 +20,25 @@ export type CommentRow = typeof comments.$inferSelect;
 export type CommentInsert = typeof comments.$inferInsert;
 export type ScreenshotRow = typeof screenshots.$inferSelect;
 export type ScreenshotInsert = typeof screenshots.$inferInsert;
+export type ReportQuery = {
+  projectId?: string;
+  status?: ReportRow["status"];
+  priority?: ReportRow["priority"];
+  search?: string;
+  from?: Date;
+  to?: Date;
+  sort: "newest" | "oldest" | "priority";
+  limit: number;
+  offset: number;
+};
+export type ReportSummary = {
+  total: number;
+  active: number;
+  new: number;
+  investigating: number;
+  resolved: number;
+  activeByPriority: Record<ReportRow["priority"], number>;
+};
 
 export interface DatabaseAdapter {
   findUserByEmail(email: string): Promise<UserRow | undefined>;
@@ -57,7 +76,11 @@ export interface DatabaseAdapter {
   ): Promise<void>;
   screenshotPathsForProject(projectId: string): Promise<string[]>;
   deleteProject(id: string, ownerId: string): Promise<void>;
-  listReports(ownerId: string): Promise<ReportRow[]>;
+  listReports(
+    ownerId: string,
+    query: ReportQuery,
+  ): Promise<{ reports: ReportRow[]; total: number }>;
+  reportSummary(ownerId: string): Promise<ReportSummary>;
   countReports(projectId: string): Promise<number>;
   findOwnedReport(id: string, ownerId: string): Promise<ReportRow | undefined>;
   insertReport(

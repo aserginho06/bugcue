@@ -439,6 +439,12 @@ describe("BugCue server", () => {
     });
     const reportId = createdReport.json().report.id;
     const cookieB = await authenticated("b@example.com");
+    const searched = await server.app.inject({
+      method: "GET",
+      url: "/api/reports?search=checkout",
+      headers: { cookie: cookieB },
+    });
+    expect(searched.json().reports).toHaveLength(0);
     expect(
       (
         await server.app.inject({
@@ -485,6 +491,151 @@ describe("BugCue server", () => {
         })
       ).statusCode,
     ).toBe(404);
+  });
+
+  it("filters, searches, sorts and paginates owned reports", async () => {
+    const cookie = await authenticated();
+    const firstProject = await createProject(cookie, { name: "First" });
+    const secondProject = await createProject(cookie, { name: "Second" });
+    const fixtures = [
+      [
+        "Alpha title",
+        "Login button broke",
+        `${widgetOrigin}/login`,
+        "New",
+        "Low",
+        firstProject.id,
+        "2026-01-01T10:00:00Z",
+      ],
+      [
+        "Beta",
+        "Checkout phrase here",
+        `${widgetOrigin}/checkout`,
+        "Investigating",
+        "Critical",
+        firstProject.id,
+        "2026-01-02T10:00:00Z",
+      ],
+      [
+        "Gamma",
+        "Resolved item",
+        `${widgetOrigin}/products/123`,
+        "Fixed",
+        "High",
+        secondProject.id,
+        "2026-01-03T10:00:00Z",
+      ],
+      [
+        "Delta",
+        "Closed item",
+        `${widgetOrigin}/archive`,
+        "Closed",
+        "Medium",
+        secondProject.id,
+        "2026-01-04T10:00:00Z",
+      ],
+      [
+        "Epsilon",
+        "Newest item",
+        `${widgetOrigin}/newest`,
+        "New",
+        "High",
+        firstProject.id,
+        "2026-01-05T10:00:00Z",
+      ],
+    ] as const;
+    const ids: string[] = [];
+    for (const [
+      title,
+      description,
+      page,
+      status,
+      priority,
+      projectId,
+      date,
+    ] of fixtures) {
+      const id = createId("rep");
+      ids.push(id);
+      await database.insertReport({
+        id,
+        projectId,
+        title,
+        description,
+        page,
+        browser: "Chrome",
+        os: "Windows",
+        resolution: "1440 x 900",
+        createdAt: new Date(date),
+        priority,
+        status,
+        consoleErrors: [],
+        failedRequests: [],
+      });
+    }
+    const list = async (query: Record<string, string | number>) => {
+      const search = new URLSearchParams(
+        Object.entries(query).map(([key, value]) => [key, String(value)]),
+      );
+      const response = await server.app.inject({
+        method: "GET",
+        url: `/api/reports?${search}`,
+        headers: { cookie },
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    };
+    expect((await list({ projectId: secondProject.id })).pagination.total).toBe(
+      2,
+    );
+    expect(
+      (await list({ status: "Fixed" })).reports.map(
+        (item: { title: string }) => item.title,
+      ),
+    ).toEqual(["Gamma"]);
+    expect((await list({ priority: "High" })).pagination.total).toBe(2);
+    expect(
+      (await list({ from: "2026-01-04T00:00:00.000Z" })).pagination.total,
+    ).toBe(2);
+    expect(
+      (await list({ to: "2026-01-02T23:59:59.999Z" })).pagination.total,
+    ).toBe(2);
+    for (const [search, title] of [
+      ["Alpha", "Alpha title"],
+      ["checkout phrase", "Beta"],
+      ["products/123", "Gamma"],
+    ]) {
+      expect((await list({ search })).reports[0].title).toBe(title);
+    }
+    expect((await list({ sort: "newest" })).reports[0].title).toBe("Epsilon");
+    expect((await list({ sort: "oldest" })).reports[0].title).toBe(
+      "Alpha title",
+    );
+    expect((await list({ sort: "priority" })).reports[0].title).toBe("Beta");
+    const firstPage = await list({ limit: 2, page: 1 });
+    const secondPage = await list({ limit: 2, page: 2 });
+    expect(firstPage.pagination).toMatchObject({ total: 5, hasMore: true });
+    expect(
+      new Set(
+        [...firstPage.reports, ...secondPage.reports].map(
+          (item: { id: string }) => item.id,
+        ),
+      ).size,
+    ).toBe(4);
+    expect(firstPage.summary).toMatchObject({
+      total: 5,
+      active: 3,
+      resolved: 2,
+    });
+    await server.app.inject({
+      method: "PATCH",
+      url: `/api/reports/${ids[2]}`,
+      headers: { cookie, origin: appOrigin },
+      payload: { status: "New" },
+    });
+    expect((await list({ limit: 1 })).summary).toMatchObject({
+      active: 4,
+      resolved: 1,
+    });
   });
 
   it("rejects paused projects and unknown public keys", async () => {
@@ -587,6 +738,7 @@ describe("BugCue server", () => {
     expect(response.statusCode).toBe(201);
     expect(response.json().report.consoleErrors[0]).not.toContain("hunter2");
     expect(response.json().report.failedRequests[0]).not.toContain("secret");
+    expect(response.json().report.page).toBe(`${widgetOrigin}/checkout`);
     const reportId = response.json().report.id;
     const reportsResponse = await server.app.inject({
       method: "GET",

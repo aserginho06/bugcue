@@ -1256,6 +1256,12 @@ h3,
   font-size: 11px;
   margin: 13px 3px;
 }
+.report-results {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
 .empty {
   text-align: center;
   padding: 60px 20px;

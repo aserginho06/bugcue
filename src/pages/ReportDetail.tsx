@@ -10,7 +10,7 @@ import {
   Trash2,
   WifiOff,
 } from "lucide-react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { useAuth } from "../auth/AuthContext";
 import { Badge } from "../components/UI";
@@ -20,6 +20,7 @@ import type { Priority, Report, Status } from "../types";
 export default function ReportDetail() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
   const { user } = useAuth();
   const { projects, updateReport, deleteReport } = useData();
   const [report, setReport] = useState<Report>();
@@ -27,6 +28,9 @@ export default function ReportDetail() {
   const [comment, setComment] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
+  const reportSearch =
+    (location.state as { reportSearch?: string } | null)?.reportSearch ?? "";
+  const reportListUrl = `/app/reports${reportSearch ? `?${reportSearch}` : ""}`;
 
   useEffect(() => {
     void api.reports
@@ -57,7 +61,7 @@ export default function ReportDetail() {
   if (error || !report)
     return (
       <div className="page">
-        <Link to="/app/reports">← Reports</Link>
+        <Link to={reportListUrl}>← Reports</Link>
         <h1>{error ?? "Report not found"}</h1>
       </div>
     );
@@ -98,7 +102,7 @@ export default function ReportDetail() {
     if (!confirm(`Delete report ${report.id}? This cannot be undone.`)) return;
     try {
       await deleteReport(report.id);
-      navigate("/app/reports");
+      navigate(reportListUrl);
     } catch (failure) {
       setError(
         failure instanceof Error ? failure.message : "Unable to delete report.",
@@ -108,7 +112,7 @@ export default function ReportDetail() {
 
   return (
     <div className="page detail-page">
-      <Link className="back-link" to="/app/reports">
+      <Link className="back-link" to={reportListUrl}>
         <ArrowLeft /> Back to reports
       </Link>
       {error && <p role="alert">{error}</p>}
@@ -116,6 +120,7 @@ export default function ReportDetail() {
         <div>
           <div className="detail-kicker">
             <span>{report.id}</span>
+            <Badge value={report.status} />
             <Badge value={report.priority} />
           </div>
           <h1>{report.title}</h1>
@@ -135,33 +140,42 @@ export default function ReportDetail() {
             <h2>Description</h2>
             <p className="description">{report.description}</p>
           </section>
-          {screenshot && (
-            <section className="panel detail-section">
-              <h2>Screenshot</h2>
+          <section className="panel detail-section">
+            <h2>Screenshot</h2>
+            {screenshot ? (
               <img
                 className="screenshot"
                 src={screenshot}
                 alt="Page captured with report"
               />
-            </section>
-          )}
+            ) : (
+              <p className="muted">No screenshot was attached.</p>
+            )}
+          </section>
           <section className="panel detail-section">
             <h2>Technical context</h2>
             <div className="tech-grid">
               <div>
                 <Globe2 />
                 <span>Page URL</span>
-                <a href={report.page} target="_blank" rel="noreferrer">
-                  {report.page}
+                <a
+                  href={safePageUrl(report.page)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {safePageUrl(report.page)}
                   <ExternalLink />
                 </a>
               </div>
               <div>
                 <Monitor />
-                <span>Browser & system</span>
-                <b>
-                  {report.browser} · {report.os}
-                </b>
+                <span>Browser</span>
+                <b>{report.browser}</b>
+              </div>
+              <div>
+                <Monitor />
+                <span>Operating system</span>
+                <b>{report.os}</b>
               </div>
               <div>
                 <Monitor />
@@ -279,3 +293,12 @@ export default function ReportDetail() {
 
 const statuses: Status[] = ["New", "Investigating", "Fixed", "Closed"];
 const priorities: Priority[] = ["Low", "Medium", "High", "Critical"];
+
+function safePageUrl(value: string) {
+  try {
+    const url = new URL(value);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return value.split("?", 1)[0];
+  }
+}
