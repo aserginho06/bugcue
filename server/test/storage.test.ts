@@ -73,7 +73,7 @@ describe("screenshot storage adapters", () => {
     });
   });
 
-  it("uses new Supabase secret keys only as an API key", async () => {
+  it("authenticates current Supabase secret keys without prefix inference", async () => {
     const request = vi
       .fn<typeof fetch>()
       .mockResolvedValue(new Response(null, { status: 200 }));
@@ -86,10 +86,12 @@ describe("screenshot storage adapters", () => {
     });
     await storage.save(png);
     expect(request.mock.calls[0][1]?.headers).toEqual(
-      expect.objectContaining({ apikey: secretKey }),
-    );
-    expect(request.mock.calls[0][1]?.headers).not.toHaveProperty(
-      "authorization",
+      expect.objectContaining({
+        apikey: secretKey,
+        authorization: `Bearer ${secretKey}`,
+        "content-type": "image/png",
+        "x-upsert": "false",
+      }),
     );
   });
 

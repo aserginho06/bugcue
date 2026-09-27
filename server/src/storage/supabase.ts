@@ -33,12 +33,10 @@ export function createSupabaseScreenshotStorage(options: {
         `${JSON.stringify({ event: "supabase-storage-upload-failed", ...diagnostic })}\n`,
       );
     });
-  const headers: Record<string, string> = {
+  const headers = {
     apikey: options.serviceRoleKey,
+    authorization: `Bearer ${options.serviceRoleKey}`,
   };
-  if (options.serviceRoleKey.startsWith("eyJ")) {
-    headers.authorization = `Bearer ${options.serviceRoleKey}`;
-  }
   return {
     async save(decoded) {
       const id = createId("shot");
