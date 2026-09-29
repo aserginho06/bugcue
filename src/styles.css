@@ -1362,7 +1362,9 @@ h3,
   margin-bottom: 0;
 }
 .screenshot {
-  width: 100%;
+  display: block;
+  width: auto;
+  max-width: 100%;
   border: 1px solid #33313b;
   border-radius: 8px;
 }
@@ -1764,6 +1766,70 @@ h3,
   font-weight: 800;
   transform: translate(-50%, -50%);
   box-shadow: 0 3px 12px #0009;
+}
+.crop-editor {
+  display: grid;
+  gap: 10px;
+}
+.crop-preview {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #050507;
+  user-select: none;
+  touch-action: none;
+}
+.crop-preview img {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+.crop-selection {
+  position: absolute;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 9999px #000a;
+  cursor: move;
+}
+.crop-handle {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--violet);
+}
+.crop-nw {
+  left: -8px;
+  top: -8px;
+  cursor: nwse-resize;
+}
+.crop-ne {
+  right: -8px;
+  top: -8px;
+  cursor: nesw-resize;
+}
+.crop-sw {
+  left: -8px;
+  bottom: -8px;
+  cursor: nesw-resize;
+}
+.crop-se {
+  right: -8px;
+  bottom: -8px;
+  cursor: nwse-resize;
+}
+.crop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.retake-button {
+  padding: 6px 9px;
+  font-size: 12px;
 }
 .widget-launcher:hover {
   transform: translateY(-2px);

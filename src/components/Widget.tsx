@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { Bug, Camera, Check, LoaderCircle, ShieldCheck, X } from "lucide-react";
-import html2canvas from "html2canvas";
+import { Bug, Camera, Check, LoaderCircle, ShieldCheck } from "lucide-react";
 import { useLocale } from "../i18n";
-import { prepareScreenshotBlob } from "../services/screenshot";
+import {
+  captureVisibleViewport,
+  cropScreenshot,
+  fullViewportCrop,
+  moveCrop,
+  prepareScreenshotBlob,
+  resizeCrop,
+  type CropHandle,
+  type CropRect,
+} from "../services/screenshot";
 import {
   startTechnicalTelemetry,
   type TechnicalTelemetry,
@@ -40,17 +48,6 @@ function platform() {
   return { browser, os };
 }
 
-async function captureVisiblePage(): Promise<string> {
-  const canvas = await html2canvas(document.body, {
-    useCORS: true,
-    ignoreElements: (element) =>
-      element.matches(
-        'input[type="password"],[data-bugcue-private],.modal-backdrop,.widget-launcher',
-      ),
-  });
-  return canvas.toDataURL("image/jpeg", 0.68);
-}
-
 export default function Widget({
   project,
   demoMode = false,
@@ -69,6 +66,8 @@ export default function Widget({
   const [priority, setPriority] = useState<Priority>("Medium");
   const [capture, setCapture] = useState(true);
   const [preview, setPreview] = useState<string>();
+  const [captured, setCaptured] = useState<string>();
+  const [crop, setCrop] = useState<CropRect>(fullViewportCrop);
   const [pins, setPins] = useState<AnnotationPin[]>([]);
   const [error, setError] = useState<string>();
 
@@ -88,10 +87,25 @@ export default function Widget({
     setBusy(true);
     setError(undefined);
     try {
-      setPreview(await captureVisiblePage());
+      setCaptured(await captureVisibleViewport());
+      setPreview(undefined);
+      setCrop(fullViewportCrop());
       setPins([]);
     } catch {
       setCapture(false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirmCrop = async () => {
+    if (!captured) return;
+    setBusy(true);
+    try {
+      setPreview(await cropScreenshot(captured, crop));
+      setPins([]);
+    } catch {
+      setError("Screenshot selection could not be prepared.");
     } finally {
       setBusy(false);
     }
@@ -115,10 +129,11 @@ export default function Widget({
       let screenshot: string | undefined;
       if (capture) {
         try {
-          const source = preview ?? (await captureVisiblePage());
-          screenshot = await blobToDataUrl(
-            await prepareScreenshotBlob(source, pins),
-          );
+          if (preview) {
+            screenshot = await blobToDataUrl(
+              await prepareScreenshotBlob(preview, pins),
+            );
+          }
         } catch {
           screenshot = undefined;
         }
@@ -161,6 +176,7 @@ export default function Widget({
       setTitle("");
       setDescription("");
       setPreview(undefined);
+      setCaptured(undefined);
       setPins([]);
     }, 200);
   };
@@ -235,7 +251,7 @@ export default function Widget({
                 <Camera size={17} />
                 <span>{t.capture}</span>
               </label>
-              {capture && !preview && (
+              {capture && !preview && !captured && (
                 <button
                   className="ghost capture-button"
                   type="button"
@@ -245,17 +261,30 @@ export default function Widget({
                   <Camera size={16} /> {t.captureNow}
                 </button>
               )}
+              {captured && !preview && (
+                <CropEditor
+                  source={captured}
+                  crop={crop}
+                  onChange={setCrop}
+                  onFull={() => setCrop(fullViewportCrop())}
+                  onConfirm={() => void confirmCrop()}
+                  onCancel={() => {
+                    setCaptured(undefined);
+                    setPins([]);
+                  }}
+                  busy={busy}
+                />
+              )}
               {preview && (
                 <div>
                   <div className="annotation-head">
                     <small>{t.annotate}</small>
                     <button
-                      className="icon-btn"
+                      className="ghost retake-button"
                       type="button"
-                      aria-label={t.removeScreenshot}
-                      onClick={() => setPreview(undefined)}
+                      onClick={() => void takeScreenshot()}
                     >
-                      <X size={15} />
+                      <Camera size={15} /> Retake screenshot
                     </button>
                   </div>
                   <div className="annotation-preview" onClick={addPin}>
@@ -293,6 +322,112 @@ export default function Widget({
         </Modal>
       )}
     </>
+  );
+}
+
+function CropEditor({
+  source,
+  crop,
+  onChange,
+  onFull,
+  onConfirm,
+  onCancel,
+  busy,
+}: {
+  source: string;
+  crop: CropRect;
+  onChange: (crop: CropRect) => void;
+  onFull: () => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+  busy: boolean;
+}) {
+  const area = useRef<HTMLDivElement>(null);
+  const drag = useRef<{
+    mode: "move" | CropHandle;
+    x: number;
+    y: number;
+    initial: CropRect;
+  }>();
+
+  useEffect(() => {
+    const move = (event: PointerEvent) => {
+      if (!drag.current || !area.current) return;
+      const bounds = area.current.getBoundingClientRect();
+      const dx = (event.clientX - drag.current.x) / bounds.width;
+      const dy = (event.clientY - drag.current.y) / bounds.height;
+      onChange(
+        drag.current.mode === "move"
+          ? moveCrop(drag.current.initial, dx, dy)
+          : resizeCrop(drag.current.initial, drag.current.mode, dx, dy),
+      );
+    };
+    const stop = () => (drag.current = undefined);
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", stop);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", stop);
+    };
+  }, [onChange]);
+
+  const begin = (mode: "move" | CropHandle, event: React.PointerEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    drag.current = {
+      mode,
+      x: event.clientX,
+      y: event.clientY,
+      initial: crop,
+    };
+  };
+
+  return (
+    <div className="crop-editor">
+      <div className="annotation-head">
+        <small>Select screenshot area</small>
+        <span>Drag to move · corners resize</span>
+      </div>
+      <div className="crop-preview" ref={area}>
+        <img src={source} alt="Captured visible viewport" />
+        <div
+          className="crop-selection"
+          style={{
+            left: `${crop.x * 100}%`,
+            top: `${crop.y * 100}%`,
+            width: `${crop.width * 100}%`,
+            height: `${crop.height * 100}%`,
+          }}
+          onPointerDown={(event) => begin("move", event)}
+        >
+          {(["nw", "ne", "sw", "se"] as CropHandle[]).map((handle) => (
+            <button
+              key={handle}
+              className={`crop-handle crop-${handle}`}
+              type="button"
+              aria-label={`Resize crop ${handle}`}
+              onPointerDown={(event) => begin(handle, event)}
+            />
+          ))}
+        </div>
+      </div>
+      <div className="crop-actions">
+        <button className="ghost" type="button" onClick={onFull}>
+          Use full visible area
+        </button>
+        <button className="ghost" type="button" onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          className="primary"
+          type="button"
+          disabled={busy}
+          onClick={onConfirm}
+        >
+          Confirm selection
+        </button>
+      </div>
+    </div>
   );
 }
 

@@ -1,5 +1,13 @@
-import html2canvas from "html2canvas";
-import { prepareScreenshotBlob } from "../services/screenshot";
+import {
+  captureVisibleViewport,
+  cropScreenshot,
+  fullViewportCrop,
+  moveCrop,
+  prepareScreenshotBlob,
+  resizeCrop,
+  type CropHandle,
+  type CropRect,
+} from "../services/screenshot";
 import {
   startTechnicalTelemetry,
   type TechnicalTelemetry,
@@ -44,6 +52,11 @@ const copy = {
     capture: "Include a screenshot",
     captureNow: "Capture visible page",
     annotate: "Click the screenshot to mark the problem",
+    selectArea: "Select screenshot area",
+    cropHelp: "Drag to move · corners resize",
+    fullArea: "Use full visible area",
+    confirmSelection: "Confirm selection",
+    retake: "Retake screenshot",
     privacy:
       "We send the page URL, browser, operating system and screen size. Passwords and private fields are always hidden.",
     cancel: "Cancel",
@@ -61,6 +74,11 @@ const copy = {
     capture: "Incluir captura de tela",
     captureNow: "Capturar página visível",
     annotate: "Clique na captura para marcar o problema",
+    selectArea: "Selecione a área da captura",
+    cropHelp: "Arraste para mover · cantos redimensionam",
+    fullArea: "Usar toda a área visível",
+    confirmSelection: "Confirmar seleção",
+    retake: "Capturar novamente",
     privacy:
       "Enviamos a URL, navegador, sistema operacional e tamanho da tela. Senhas e campos privados são sempre ocultos.",
     cancel: "Cancelar",
@@ -82,7 +100,8 @@ const styles = `
   .head,.actions,.annotation-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.head{margin-bottom:20px}.head h2{margin:0;font-size:19px}.form{display:flex;flex-direction:column;gap:16px}
   label{display:flex;flex-direction:column;gap:7px;color:#aaa7b2;font-size:12px;font-weight:600}input,textarea,select{padding:11px 12px;border:1px solid #33323b;border-radius:8px;outline:0;background:#0d0d11;color:#fff}textarea{resize:vertical}input:focus,textarea:focus,select:focus{border-color:#7c5cff;box-shadow:0 0 0 3px #7c5cff18}
   .check{flex-direction:row;align-items:center}.check input{accent-color:#7c5cff}.privacy{padding:11px;border:1px solid #294139;border-radius:8px;background:#141e1b;color:#7cc9a9;font-size:11px;line-height:1.5}.actions{justify-content:flex-end}.button{border:1px solid #303038;border-radius:9px;padding:10px 14px;background:#18181e;color:#fff;font-weight:700;cursor:pointer}.primary{border-color:transparent;color:#fff}.icon{border:0;background:transparent;color:#aaa7b2;font-size:22px;cursor:pointer}.wide{width:100%}
-  .annotation-head{color:#9896a4;font-size:11px}.preview{position:relative;overflow:hidden;margin-top:7px;border:1px solid #33323b;border-radius:8px;cursor:crosshair}.preview img{display:block;width:100%}.pin{position:absolute;display:grid;place-items:center;width:24px;height:24px;border:2px solid #fff;border-radius:50%;background:#fb6574;color:#fff;font-size:11px;font-weight:800;transform:translate(-50%,-50%)}
+  .annotation-head{color:#9896a4;font-size:11px}.preview,.crop-preview{position:relative;overflow:hidden;margin-top:7px;border:1px solid #33323b;border-radius:8px}.preview{cursor:crosshair}.preview img,.crop-preview img{display:block;width:100%;pointer-events:none}.pin{position:absolute;display:grid;place-items:center;width:24px;height:24px;border:2px solid #fff;border-radius:50%;background:#fb6574;color:#fff;font-size:11px;font-weight:800;transform:translate(-50%,-50%)}
+  .crop-preview{background:#050507;user-select:none;touch-action:none}.crop-selection{position:absolute;border:2px solid #fff;box-shadow:0 0 0 9999px #000a;cursor:move}.crop-handle{position:absolute;width:16px;height:16px;padding:0;border:2px solid #fff;border-radius:50%;background:#7c5cff}.crop-nw{left:-8px;top:-8px;cursor:nwse-resize}.crop-ne{right:-8px;top:-8px;cursor:nesw-resize}.crop-sw{left:-8px;bottom:-8px;cursor:nesw-resize}.crop-se{right:-8px;bottom:-8px;cursor:nwse-resize}.crop-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:9px}.retake{padding:6px 9px;font-size:11px}
   .message{position:fixed;z-index:2147483000;right:22px;bottom:22px;max-width:320px;padding:13px 16px;border:1px solid #55333a;border-radius:10px;background:#26171b;color:#ffb3bb;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 12px 35px #0005}.success{text-align:center;padding:28px 10px}.success h3{margin:0 0 20px}.hidden{display:none}
   @media(max-width:600px){.launcher span{display:none}.launcher{width:50px;height:50px;justify-content:center;padding:0}.modal{padding:18px}}
 `;
@@ -209,9 +228,13 @@ function mountInterface(project: PublicProject, apiBase: string) {
   const launcher = shadow.querySelector<HTMLButtonElement>(".launcher")!;
   const mount = shadow.querySelector<HTMLElement>(".mount")!;
   let screenshot: string | undefined;
+  let captured: string | undefined;
+  let crop = fullViewportCrop();
   let pins: AnnotationPin[] = [];
+  let cleanupCrop = () => undefined;
 
   const close = () => {
+    cleanupCrop();
     mount.replaceChildren();
     launcher.classList.remove("hidden");
   };
@@ -221,40 +244,118 @@ function mountInterface(project: PublicProject, apiBase: string) {
   document.addEventListener("keydown", escapeHandler);
 
   launcher.addEventListener("click", () => {
+    cleanupCrop();
+    screenshot = undefined;
+    captured = undefined;
+    crop = fullViewportCrop();
+    pins = [];
     launcher.classList.add("hidden");
     mount.innerHTML = `<div class="backdrop"><section class="modal" role="dialog" aria-modal="true"><div class="head"><h2>${text.heading}</h2><button class="icon close" type="button" aria-label="${text.close}">×</button></div><form class="form"><label>${text.title}<input name="title" required minlength="3"></label><label>${text.description}<textarea name="description" required minlength="8" rows="4"></textarea></label><label>${text.impact}<select name="priority"><option>Low</option><option selected>Medium</option><option>High</option><option>Critical</option></select></label><label class="check"><input name="capture" type="checkbox" checked> ${text.capture}</label><button class="button wide capture" type="button">${text.captureNow}</button><div class="annotation"></div><div class="privacy">${text.privacy}</div><div class="actions"><button class="button cancel" type="button">${text.cancel}</button><button class="button primary" style="background:${project.color}" type="submit">${text.send}</button></div></form></section></div>`;
     mount.querySelector<HTMLButtonElement>(".close")!.onclick = close;
     mount.querySelector<HTMLButtonElement>(".cancel")!.onclick = close;
     const captureButton = mount.querySelector<HTMLButtonElement>(".capture")!;
     const annotation = mount.querySelector<HTMLElement>(".annotation")!;
+
+    const renderAnnotation = () => {
+      cleanupCrop();
+      annotation.innerHTML = `<div class="annotation-head"><span>${text.annotate}</span><button class="button retake" type="button">${text.retake}</button></div><div class="preview"><img alt="Screenshot preview"></div>`;
+      annotation.querySelector<HTMLImageElement>("img")!.src = screenshot!;
+      annotation.querySelector<HTMLButtonElement>(".retake")!.onclick = () =>
+        captureButton.click();
+      const preview = annotation.querySelector<HTMLElement>(".preview")!;
+      preview.onclick = (event) => {
+        const bounds = preview.getBoundingClientRect();
+        const pin = {
+          x: (event.clientX - bounds.left) / bounds.width,
+          y: (event.clientY - bounds.top) / bounds.height,
+        };
+        pins.push(pin);
+        const marker = document.createElement("span");
+        marker.className = "pin";
+        marker.textContent = String(pins.length);
+        marker.style.left = `${pin.x * 100}%`;
+        marker.style.top = `${pin.y * 100}%`;
+        preview.appendChild(marker);
+      };
+    };
+
+    const renderCrop = () => {
+      cleanupCrop();
+      annotation.innerHTML = `<div class="annotation-head"><span>${text.selectArea}</span><span>${text.cropHelp}</span></div><div class="crop-preview"><img alt="Captured visible viewport"><div class="crop-selection"><button class="crop-handle crop-nw" data-handle="nw" type="button" aria-label="Resize crop nw"></button><button class="crop-handle crop-ne" data-handle="ne" type="button" aria-label="Resize crop ne"></button><button class="crop-handle crop-sw" data-handle="sw" type="button" aria-label="Resize crop sw"></button><button class="crop-handle crop-se" data-handle="se" type="button" aria-label="Resize crop se"></button></div></div><div class="crop-actions"><button class="button full" type="button">${text.fullArea}</button><button class="button crop-cancel" type="button">${text.cancel}</button><button class="button primary confirm" style="background:${project.color}" type="button">${text.confirmSelection}</button></div>`;
+      annotation.querySelector<HTMLImageElement>("img")!.src = captured!;
+      const area = annotation.querySelector<HTMLElement>(".crop-preview")!;
+      const selection =
+        annotation.querySelector<HTMLElement>(".crop-selection")!;
+      const paint = () => {
+        selection.style.left = `${crop.x * 100}%`;
+        selection.style.top = `${crop.y * 100}%`;
+        selection.style.width = `${crop.width * 100}%`;
+        selection.style.height = `${crop.height * 100}%`;
+      };
+      paint();
+      let drag:
+        | { mode: "move" | CropHandle; x: number; y: number; initial: CropRect }
+        | undefined;
+      const start = (mode: "move" | CropHandle, event: PointerEvent) => {
+        event.preventDefault();
+        event.stopPropagation();
+        drag = { mode, x: event.clientX, y: event.clientY, initial: crop };
+      };
+      selection.onpointerdown = (event) => start("move", event);
+      selection
+        .querySelectorAll<HTMLElement>("[data-handle]")
+        .forEach((handle) => {
+          handle.onpointerdown = (event) =>
+            start(handle.dataset.handle as CropHandle, event);
+        });
+      const move = (event: PointerEvent) => {
+        if (!drag) return;
+        const bounds = area.getBoundingClientRect();
+        const dx = (event.clientX - drag.x) / bounds.width;
+        const dy = (event.clientY - drag.y) / bounds.height;
+        crop =
+          drag.mode === "move"
+            ? moveCrop(drag.initial, dx, dy)
+            : resizeCrop(drag.initial, drag.mode, dx, dy);
+        paint();
+      };
+      const stop = () => (drag = undefined);
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", stop);
+      cleanupCrop = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", stop);
+      };
+      annotation.querySelector<HTMLButtonElement>(".full")!.onclick = () => {
+        crop = fullViewportCrop();
+        paint();
+      };
+      annotation.querySelector<HTMLButtonElement>(".crop-cancel")!.onclick =
+        () => {
+          cleanupCrop();
+          captured = undefined;
+          screenshot = undefined;
+          pins = [];
+          annotation.replaceChildren();
+        };
+      annotation.querySelector<HTMLButtonElement>(".confirm")!.onclick =
+        async () => {
+          if (!captured) return;
+          screenshot = await cropScreenshot(captured, crop);
+          captured = undefined;
+          pins = [];
+          renderAnnotation();
+        };
+    };
+
     captureButton.onclick = async () => {
       captureButton.disabled = true;
       try {
-        const canvas = await html2canvas(document.body, {
-          useCORS: true,
-          ignoreElements: (element) =>
-            element === host ||
-            element.matches('input[type="password"],[data-bugcue-private]'),
-        });
-        screenshot = canvas.toDataURL("image/jpeg", 0.68);
+        captured = await captureVisibleViewport(host);
+        screenshot = undefined;
+        crop = fullViewportCrop();
         pins = [];
-        annotation.innerHTML = `<div class="annotation-head">${text.annotate}</div><div class="preview"><img alt="Screenshot preview"></div>`;
-        annotation.querySelector<HTMLImageElement>("img")!.src = screenshot;
-        const preview = annotation.querySelector<HTMLElement>(".preview")!;
-        preview.onclick = (event) => {
-          const bounds = preview.getBoundingClientRect();
-          const pin = {
-            x: (event.clientX - bounds.left) / bounds.width,
-            y: (event.clientY - bounds.top) / bounds.height,
-          };
-          pins.push(pin);
-          const marker = document.createElement("span");
-          marker.className = "pin";
-          marker.textContent = String(pins.length);
-          marker.style.left = `${pin.x * 100}%`;
-          marker.style.top = `${pin.y * 100}%`;
-          preview.appendChild(marker);
-        };
+        renderCrop();
       } finally {
         captureButton.disabled = false;
       }

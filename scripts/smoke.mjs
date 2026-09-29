@@ -304,13 +304,72 @@ try {
     throw new Error("External widget did not mount in Shadow DOM");
   }
   await externalPage.getByRole("button", { name: "Report a problem" }).click();
-  await externalPage.getByLabel("Short title").fill("Backend smoke report");
+  await externalPage
+    .getByLabel("Short title")
+    .fill("Cancelled crop smoke report");
   await externalPage
     .getByLabel("What happened?")
-    .fill("The external widget reached the real API.");
+    .fill("The report still submits after cancelling screenshot selection.");
   await externalPage
     .getByRole("button", { name: "Capture visible page" })
     .click();
+  const cropSelection = externalPage.locator(".crop-selection");
+  await cropSelection.waitFor();
+  const cropBefore = await cropSelection.boundingBox();
+  if (!cropBefore) throw new Error("Screenshot crop selection was not visible");
+  const southeast = externalPage.getByRole("button", {
+    name: "Resize crop se",
+  });
+  await southeast.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    const x = bounds.left + bounds.width / 2;
+    const y = bounds.top + bounds.height / 2;
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        clientX: x,
+        clientY: y,
+      }),
+    );
+    window.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        clientX: x - 60,
+        clientY: y - 40,
+      }),
+    );
+    window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  });
+  const cropAfter = await cropSelection.boundingBox();
+  if (!cropAfter || cropAfter.width >= cropBefore.width) {
+    throw new Error("Screenshot crop selection did not resize");
+  }
+  await externalPage
+    .getByRole("button", { name: "Use full visible area" })
+    .click();
+  await externalPage.getByRole("button", { name: "Confirm selection" }).click();
+  await externalPage.locator(".preview").waitFor();
+  await externalPage.getByRole("button", { name: "Retake screenshot" }).click();
+  await externalPage.locator(".crop-selection").waitFor();
+  await externalPage
+    .getByRole("button", { name: "Cancel", exact: true })
+    .first()
+    .click();
+  await externalPage.getByLabel("Include a screenshot").uncheck();
+  await externalPage.getByRole("button", { name: "Send report" }).click();
+  await externalPage.getByText("Report sent. Thank you!").waitFor();
+  await externalPage.getByRole("button", { name: "Close" }).click();
+  await externalPage.getByRole("button", { name: "Report a problem" }).click();
+  await externalPage.getByLabel("Short title").fill("Backend smoke report");
+  await externalPage
+    .getByLabel("What happened?")
+    .fill(
+      "The external widget reached the real API with a cropped screenshot.",
+    );
+  await externalPage
+    .getByRole("button", { name: "Capture visible page" })
+    .click();
+  await externalPage.getByRole("button", { name: "Confirm selection" }).click();
   await externalPage.locator(".preview").waitFor();
   await externalPage.getByRole("button", { name: "Send report" }).click();
   await externalPage.getByText("Report sent. Thank you!").waitFor();
