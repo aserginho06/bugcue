@@ -122,6 +122,59 @@ async function expectButtonContrast(locator, label) {
   }
 }
 
+// Verify actual image pixels and dimensions, not only the capture options.
+async function expectViewportImage(locator, viewport, label, raw = false) {
+  await locator.waitFor({ state: "visible" });
+  const result = await locator.evaluate(async (image) => {
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext("2d");
+    const points = [
+      [0.15, 0.15],
+      [0.5, 0.5],
+      [0.85, 0.85],
+      [0.15, 0.85],
+      [0.85, 0.15],
+    ];
+    context.drawImage(image, 0, 0);
+    return {
+      width: canvas.width,
+      height: canvas.height,
+      pixels: points.map(([x, y]) =>
+        Array.from(
+          context.getImageData(
+            Math.floor(canvas.width * x),
+            Math.floor(canvas.height * y),
+            1,
+            1,
+          ).data,
+        ),
+      ),
+    };
+  });
+  const scale = raw
+    ? viewport.dpr
+    : Math.min(
+        viewport.dpr,
+        1920 / Math.max(viewport.width, viewport.height),
+      );
+  if (
+    Math.abs(result.width - Math.round(viewport.width * scale)) > 2 ||
+    Math.abs(result.height - Math.round(viewport.height * scale)) > 2
+  ) {
+    throw new Error(`${label}: unexpected image size ${JSON.stringify(result)}`);
+  }
+  if (
+    result.pixels.some(
+      ([r, g, b, a]) => !(g > 150 && r < 65 && b < 65 && a > 240),
+    )
+  ) {
+    throw new Error(`${label}: unexpected pixels ${JSON.stringify(result)}`);
+  }
+}
+
 const smokeDirectory = await mkdtemp(join(tmpdir(), "bugcue-smoke-"));
 const startApi = () =>
   trackedProcess(
@@ -360,6 +413,39 @@ try {
   await externalPage.getByText("Report sent. Thank you!").waitFor();
   await externalPage.getByRole("button", { name: "Close" }).click();
   await externalPage.getByRole("button", { name: "Report a problem" }).click();
+  // The document is three viewports tall; only the green middle band is visible.
+  await externalPage.setViewportSize({ width: 1280, height: 720 });
+  const viewport = await externalPage.evaluate(async () => {
+    const main = document.querySelector("main");
+    if (main) main.style.display = "none";
+    document.documentElement.style.scrollBehavior = "auto";
+    document.body.style.margin = "0";
+    const fixture = document.createElement("div");
+    for (const color of ["#e00000", "#00cf00", "#0000df"]) {
+      const band = document.createElement("div");
+      band.style.height = `${window.innerHeight}px`;
+      band.style.width = "100%";
+      band.style.backgroundColor = color;
+      fixture.append(band);
+    }
+    document.body.prepend(fixture);
+    window.scrollTo(0, window.innerHeight);
+    await new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve)),
+    );
+    if (
+      Math.abs(window.scrollY - window.innerHeight) > 1 ||
+      document.documentElement.scrollHeight < window.innerHeight * 3
+    ) {
+      throw new Error("Could not scroll to the middle viewport fixture");
+    }
+    return {
+      width: window.innerWidth,
+      height: window.innerHeight,
+      dpr: window.devicePixelRatio,
+    };
+  });
+
   await externalPage.getByLabel("Short title").fill("Backend smoke report");
   await externalPage
     .getByLabel("What happened?")
@@ -369,6 +455,12 @@ try {
   await externalPage
     .getByRole("button", { name: "Capture visible page" })
     .click();
+  await expectViewportImage(
+    externalPage.getByAltText("Captured visible viewport"),
+    viewport,
+    "External widget capture",
+    true,
+  );
   await externalPage.getByRole("button", { name: "Confirm selection" }).click();
   await externalPage.locator(".preview").waitFor();
   await externalPage.getByRole("button", { name: "Send report" }).click();
@@ -390,6 +482,13 @@ try {
     .getByRole("link", { name: `${externalUrl}/external-demo.html` })
     .waitFor();
   await page.getByRole("img", { name: "Page captured with report" }).waitFor();
+  await expectViewportImage(
+    page.getByRole("img", { name: "Page captured with report" }),
+    viewport,
+    "Persisted viewport screenshot",
+  );
+  console.log("Viewport regression passed: image size and visible pixels.");
+
   await page.getByLabel("Add internal comment").fill("Persisted smoke comment");
   await page.getByRole("button", { name: "Add comment" }).click();
   await page.getByText("Persisted smoke comment").waitFor();
